@@ -47,7 +47,10 @@ PAUSE_PATCH_COUNTS = {"<p:200>": 1, "<p:500>": 3, "<p:900>": 6}
 
 class CaramelTextTokenizer:
     def __init__(self, path: str | Path):
-        self._tok = Tokenizer.from_file(str(path))
+        tok = Tokenizer.from_file(str(path))
+        if not hasattr(tok, "encode") and hasattr(tok, "compile"):
+            tok = tok.compile()
+        self._tok = tok
 
     def encode(self, text: str) -> List[int]:
         text = re.sub(r"\s+", " ", text.strip())
@@ -56,7 +59,8 @@ class CaramelTextTokenizer:
             if chunk in PAUSE_TOKENS:
                 ids.append(PAUSE_TOKENS[chunk])
             elif chunk.strip():
-                ids.extend(self._tok.encode(chunk.strip(), add_special_tokens=False).ids)
+                enc = self._tok.encode(chunk.strip(), add_special_tokens=False)
+                ids.extend(enc.ids if hasattr(enc, "ids") else list(enc))
         return ids
 
 
