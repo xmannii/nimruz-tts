@@ -173,6 +173,8 @@ def iter_hf_parquets(
     sr_col: Optional[str] = None,
     token: Optional[str] = None,
     max_files: int = 0,
+    completed_files: Optional[set] = None,
+    on_file_done=None,
 ) -> Iterator[dict]:
     """Stream one parquet file at a time into /tmp and delete immediately after reading."""
     import fnmatch
@@ -184,9 +186,11 @@ def iter_hf_parquets(
     matched = sorted({f for pat in file_patterns for f in all_files if fnmatch.fnmatch(f, pat)})
     if max_files > 0:
         matched = matched[:max_files]
-    print(f"[{source_name}] Matched {len(matched)} parquet files in {repo_id}", flush=True)
+    done_set = completed_files or set()
+    pending = [f for f in matched if f not in done_set]
+    print(f"[{source_name}] Matched {len(matched)} parquet files in {repo_id} ({len(matched) - len(pending)} already done, {len(pending)} remaining)", flush=True)
 
-    for fi, rel in enumerate(matched):
+    for fi, rel in enumerate(pending):
         with tempfile.TemporaryDirectory(prefix="nimruz_pq_") as tmp:
             local_pq = hf_hub_download(repo_id, rel, repo_type="dataset", local_dir=tmp, token=token)
             pf = pq.ParquetFile(local_pq)
@@ -224,6 +228,8 @@ def iter_hf_parquets(
                         "wav": wav,
                         "sr": sr,
                     }
+        if on_file_done is not None:
+            on_file_done(rel)
 
 
 def iter_sidon_webdataset(
@@ -232,6 +238,8 @@ def iter_sidon_webdataset(
     source_name: str,
     token: Optional[str] = None,
     max_files: int = 0,
+    completed_files: Optional[set] = None,
+    on_file_done=None,
 ) -> Iterator[dict]:
     """Stream WebDataset .tar.gz shards (e.g. commonvoice22_sidon / yodas2_sidon) one shard at a time."""
     import fnmatch
@@ -242,9 +250,11 @@ def iter_sidon_webdataset(
     matched = sorted({f for pat in file_patterns for f in all_files if fnmatch.fnmatch(f, pat)})
     if max_files > 0:
         matched = matched[:max_files]
-    print(f"[{source_name}] Matched {len(matched)} WebDataset shards in {repo_id}", flush=True)
+    done_set = completed_files or set()
+    pending = [f for f in matched if f not in done_set]
+    print(f"[{source_name}] Matched {len(matched)} WebDataset shards in {repo_id} ({len(matched) - len(pending)} already done, {len(pending)} remaining)", flush=True)
 
-    for fi, rel in enumerate(matched):
+    for fi, rel in enumerate(pending):
         with tempfile.TemporaryDirectory(prefix="nimruz_wds_") as tmp:
             local_tar = hf_hub_download(repo_id, rel, repo_type="dataset", local_dir=tmp, token=token)
             grouped: Dict[str, dict] = {}
@@ -285,9 +295,18 @@ def iter_sidon_webdataset(
                     "wav": wav,
                     "sr": sr,
                 }
+        if on_file_done is not None:
+            on_file_done(rel)
 
 
-def build_source_iterator(source: str, local_dir: Optional[Path], token: Optional[str], max_files: int) -> Iterator[dict]:
+def build_source_iterator(
+    source: str,
+    local_dir: Optional[Path],
+    token: Optional[str],
+    max_files: int,
+    completed_files: Optional[set] = None,
+    on_file_done=None,
+) -> Iterator[dict]:
     if source == "local":
         assert local_dir is not None, "--local-dir required for source=local"
         return iter_local_dir(local_dir)
@@ -303,6 +322,8 @@ def build_source_iterator(source: str, local_dir: Optional[Path], token: Optiona
             sr_col="samplerate",
             token=token,
             max_files=max_files,
+            completed_files=completed_files,
+            on_file_done=on_file_done,
         )
     if source == "neyshekar":
         return iter_hf_parquets(
@@ -314,6 +335,8 @@ def build_source_iterator(source: str, local_dir: Optional[Path], token: Optiona
             id_col="id",
             token=token,
             max_files=max_files,
+            completed_files=completed_files,
+            on_file_done=on_file_done,
         )
     if source == "cv22_sidon":
         return iter_sidon_webdataset(
@@ -322,6 +345,8 @@ def build_source_iterator(source: str, local_dir: Optional[Path], token: Optiona
             "cv22_sidon",
             token=token,
             max_files=max_files,
+            completed_files=completed_files,
+            on_file_done=on_file_done,
         )
     if source == "yodas2_sidon":
         return iter_sidon_webdataset(
@@ -330,6 +355,8 @@ def build_source_iterator(source: str, local_dir: Optional[Path], token: Optiona
             "yodas2_sidon",
             token=token,
             max_files=max_files,
+            completed_files=completed_files,
+            on_file_done=on_file_done,
         )
     if source == "nava_yt":
         return iter_hf_parquets(
@@ -341,6 +368,8 @@ def build_source_iterator(source: str, local_dir: Optional[Path], token: Optiona
             id_col="id",
             token=token,
             max_files=max_files,
+            completed_files=completed_files,
+            on_file_done=on_file_done,
         )
     raise ValueError(f"Unknown source: {source}")
 
@@ -376,121 +405,184 @@ def main() -> None:
     silence_patches = vae.encode_patches(room_tone).cpu().to(torch.float16)
     torch.save(silence_patches[2:3].contiguous(), args.out_dir / "silence_patch.pt")  # middle patch avoids conv startup transient
 
-    manifest_path = args.out_dir / "manifest.jsonl"
+    remote_files: set = set()
+    if args.push_to_hub:
+        from huggingface_hub import HfApi
+
+        _api = HfApi(token=token)
+        _api.create_repo(args.push_to_hub, repo_type="dataset", private=True, exist_ok=True)
+        remote_files = set(_api.list_repo_files(args.push_to_hub, repo_type="dataset"))
+
     buffer: List[dict] = []
     saved_refs: List[Tuple[float, str]] = []
-    manifest_f = manifest_path.open("a", encoding="utf-8")
 
-    def flush_shard(src_tag: str, shard_num: int) -> int:
+    def flush_shard(src_tag: str, shard_num: int, src_manifest_path: Path, completed: set) -> int:
         nonlocal buffer
         if not buffer:
             return shard_num
         shard_name = f"shard_{src_tag}_{shard_num:05d}.pt"
         shard_path = args.out_dir / shard_name
         torch.save(buffer, shard_path)
-        for row_i, item in enumerate(buffer):
-            meta = {
-                "id": item["id"],
-                "shard": shard_name,
-                "idx": row_i,
-                "source": item["source"],
-                "speaker": item["speaker"],
-                "lang": item["lang"],
-                "style": item["style"],
-                "text": item["text"],
-                "text_harakat": item["text_harakat"],
-                "dur": item["dur"],
-                "n_patches": int(item["latents"].shape[0]),
-                "hnr": item["hnr"],
-            }
-            manifest_f.write(json.dumps(meta, ensure_ascii=False) + "\n")
-        manifest_f.flush()
+        with src_manifest_path.open("a", encoding="utf-8") as mf:
+            for row_i, item in enumerate(buffer):
+                meta = {
+                    "id": item["id"],
+                    "shard": shard_name,
+                    "idx": row_i,
+                    "source": item["source"],
+                    "speaker": item["speaker"],
+                    "lang": item["lang"],
+                    "style": item["style"],
+                    "text": item["text"],
+                    "text_harakat": item["text_harakat"],
+                    "dur": item["dur"],
+                    "n_patches": int(item["latents"].shape[0]),
+                    "hnr": item["hnr"],
+                }
+                mf.write(json.dumps(meta, ensure_ascii=False) + "\n")
         print(f"Wrote {shard_name} ({len(buffer)} clips, {shard_path.stat().st_size / 1e6:.1f} MB)", flush=True)
         if args.push_to_hub:
             from huggingface_hub import HfApi
 
             api = HfApi(token=token)
-            api.create_repo(args.push_to_hub, repo_type="dataset", private=True, exist_ok=True)
+            prog_path = args.out_dir / f"progress_{src_tag}.json"
+            prog_path.write_text(json.dumps({"completed_files": sorted(completed)}, indent=2), encoding="utf-8")
             api.upload_file(path_or_fileobj=str(shard_path), path_in_repo=shard_name, repo_id=args.push_to_hub, repo_type="dataset")
-            api.upload_file(path_or_fileobj=str(manifest_path), path_in_repo=f"manifest_{src_tag}.jsonl", repo_id=args.push_to_hub, repo_type="dataset")
+            api.upload_file(path_or_fileobj=str(src_manifest_path), path_in_repo=f"manifest_{src_tag}.jsonl", repo_id=args.push_to_hub, repo_type="dataset")
+            api.upload_file(path_or_fileobj=str(prog_path), path_in_repo=f"progress_{src_tag}.json", repo_id=args.push_to_hub, repo_type="dataset")
         buffer = []
         return shard_num + 1
 
-    try:
-        for src in args.sources:
-            kept_sec = 0.0
-            checked = 0
-            kept = 0
-            max_sec = args.max_hours_per_source * 3600.0
-            min_hnr = min(args.min_hnr, 0.38) if src in ("yodas2_sidon", "nava_yt") else args.min_hnr
+    for src in args.sources:
+        src_manifest_path = args.out_dir / f"manifest_{src}.jsonl"
+        seen_ids: set = set()
+        kept_sec = 0.0
+        completed_files: set = set()
+        src_shard_num = 0
+
+        # Auto-resume from Hugging Face Hub if prior shards/manifests exist for this source
+        if args.push_to_hub:
+            from huggingface_hub import hf_hub_download
+
+            m_rel = f"manifest_{src}.jsonl"
+            if m_rel in remote_files:
+                dl_m = hf_hub_download(args.push_to_hub, m_rel, repo_type="dataset", token=token)
+                src_manifest_path.write_text(Path(dl_m).read_text(encoding="utf-8"), encoding="utf-8")
+                for line in src_manifest_path.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    r = json.loads(line)
+                    seen_ids.add(r["id"])
+                    kept_sec += float(r.get("dur", 0.0))
+            p_rel = f"progress_{src}.json"
+            if p_rel in remote_files:
+                dl_p = hf_hub_download(args.push_to_hub, p_rel, repo_type="dataset", token=token)
+                completed_files.update(json.loads(Path(dl_p).read_text(encoding="utf-8")).get("completed_files", []))
+            existing_nums = [
+                int(m.group(1))
+                for f in remote_files
+                if (m := re.fullmatch(rf"shard_{re.escape(src)}_(\d+)\.pt", f))
+            ]
+            if existing_nums:
+                src_shard_num = max(existing_nums) + 1
+            if seen_ids:
+                print(
+                    f"[{src}] Auto-resuming from HF Hub: {len(seen_ids)} clips ({kept_sec / 3600:.2f}h) already uploaded, "
+                    f"next shard={src_shard_num:05d}, completed_files={len(completed_files)}",
+                    flush=True,
+                )
+        else:
             src_shard_num = len(sorted(args.out_dir.glob(f"shard_{src}_*.pt")))
 
-            try:
-                it = build_source_iterator(src, args.local_dir, token, args.max_files)
-                for raw_item in it:
-                    if kept_sec >= max_sec:
-                        break
-                    checked += 1
-                    wav_16k = resample_16k(raw_item["wav"], int(raw_item["sr"]))
-                    wav_16k = trim_silence(wav_16k, 16000)
-                    dur = len(wav_16k) / 16000.0
-                    if not (args.min_dur <= dur <= args.max_dur):
-                        continue
+        checked = 0
+        kept = 0
+        max_sec = args.max_hours_per_source * 3600.0
+        min_hnr = min(args.min_hnr, 0.38) if src in ("yodas2_sidon", "nava_yt") else args.min_hnr
 
-                    lang = raw_item.get("lang", "fa")
-                    text_clean = normalize_for_tts(raw_item["text"], expand_numbers=(lang == "fa"), keep_harakat=True)
-                    if len(text_clean) < 4:
-                        continue
-                    cps = len(text_clean.replace(" ", "")) / max(dur, 0.5)
-                    if lang == "fa" and not (2.0 <= cps <= 28.0):
-                        continue
+        if kept_sec >= max_sec:
+            print(f"[{src}] Already reached {kept_sec / 3600:.2f}h >= {args.max_hours_per_source:.2f}h cap; skipping.", flush=True)
+            continue
 
-                    metrics = acoustic_metrics(wav_16k, 16000)
-                    if metrics["voiced_share"] < args.min_voiced or metrics["hnr"] < min_hnr:
-                        continue
+        try:
+            it = build_source_iterator(
+                src,
+                args.local_dir,
+                token,
+                args.max_files,
+                completed_files=completed_files,
+                on_file_done=completed_files.add,
+            )
+            for raw_item in it:
+                if kept_sec >= max_sec:
+                    break
+                if raw_item["id"] in seen_ids:
+                    continue
+                checked += 1
+                wav_16k = resample_16k(raw_item["wav"], int(raw_item["sr"]))
+                wav_16k = trim_silence(wav_16k, 16000)
+                dur = len(wav_16k) / 16000.0
+                if not (args.min_dur <= dur <= args.max_dur):
+                    continue
 
-                    peak = float(np.max(np.abs(wav_16k)))
-                    if peak < 0.01:
-                        continue
-                    if peak > 0.99:
-                        wav_16k = wav_16k * (0.95 / peak)
+                lang = raw_item.get("lang", "fa")
+                text_clean = normalize_for_tts(raw_item["text"], expand_numbers=(lang == "fa"), keep_harakat=True)
+                if len(text_clean) < 4:
+                    continue
+                cps = len(text_clean.replace(" ", "")) / max(dur, 0.5)
+                if lang == "fa" and not (2.0 <= cps <= 28.0):
+                    continue
 
-                    patches = vae.encode_patches(wav_16k).cpu().to(torch.float16).contiguous()
-                    style = raw_item.get("style") or (infer_persian_style(text_clean, metrics, dur) if lang == "fa" else "normal")
+                metrics = acoustic_metrics(wav_16k, 16000)
+                if metrics["voiced_share"] < args.min_voiced or metrics["hnr"] < min_hnr:
+                    continue
 
-                    buffer.append(
-                        {
-                            "id": raw_item["id"],
-                            "source": raw_item.get("source", src),
-                            "speaker": raw_item["speaker"],
-                            "lang": lang,
-                            "style": style,
-                            "text": text_clean,
-                            "text_harakat": raw_item.get("text_harakat", ""),
-                            "dur": round(dur, 3),
-                            "hnr": round(metrics["hnr"], 4),
-                            "latents": patches,
-                        }
-                    )
-                    kept += 1
-                    kept_sec += dur
+                peak = float(np.max(np.abs(wav_16k)))
+                if peak < 0.01:
+                    continue
+                if peak > 0.99:
+                    wav_16k = wav_16k * (0.95 / peak)
 
-                    # Keep cleanest 6-10s clips for voice KV-cache baking
-                    if lang == "fa" and 5.5 <= dur <= 10.0 and len(saved_refs) < args.save_ref_clips and metrics["hnr"] >= 0.60:
-                        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_item["id"])[:64]
-                        ref_wav_path = ref_dir / f"{safe_name}.wav"
-                        sf.write(ref_wav_path, wav_16k, 16000)
-                        saved_refs.append((metrics["hnr"], str(ref_wav_path)))
+                patches = vae.encode_patches(wav_16k).cpu().to(torch.float16).contiguous()
+                style = raw_item.get("style") or (infer_persian_style(text_clean, metrics, dur) if lang == "fa" else "normal")
 
-                    if len(buffer) >= args.shard_size:
-                        src_shard_num = flush_shard(src, src_shard_num)
-            except Exception as exc:
-                print(f"[{src}] Skipping remaining items due to error: {exc}", flush=True)
+                buffer.append(
+                    {
+                        "id": raw_item["id"],
+                        "source": raw_item.get("source", src),
+                        "speaker": raw_item["speaker"],
+                        "lang": lang,
+                        "style": style,
+                        "text": text_clean,
+                        "text_harakat": raw_item.get("text_harakat", ""),
+                        "dur": round(dur, 3),
+                        "hnr": round(metrics["hnr"], 4),
+                        "latents": patches,
+                    }
+                )
+                seen_ids.add(raw_item["id"])
+                kept += 1
+                kept_sec += dur
 
-            src_shard_num = flush_shard(src, src_shard_num)
-            print(f"[{src}] Done: kept {kept}/{checked} clips ({kept_sec / 3600:.2f}h)", flush=True)
-    finally:
-        manifest_f.close()
+                # Keep cleanest 6-10s clips for voice KV-cache baking
+                if lang == "fa" and 5.5 <= dur <= 10.0 and len(saved_refs) < args.save_ref_clips and metrics["hnr"] >= 0.60:
+                    safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_item["id"])[:64]
+                    ref_wav_path = ref_dir / f"{safe_name}.wav"
+                    sf.write(ref_wav_path, wav_16k, 16000)
+                    saved_refs.append((metrics["hnr"], str(ref_wav_path)))
+
+                if len(buffer) >= args.shard_size:
+                    src_shard_num = flush_shard(src, src_shard_num, src_manifest_path, completed_files)
+        except Exception as exc:
+            print(f"[{src}] Skipping remaining items due to error: {exc}", flush=True)
+
+        src_shard_num = flush_shard(src, src_shard_num, src_manifest_path, completed_files)
+        print(f"[{src}] Done: added {kept}/{checked} new clips (total {kept_sec / 3600:.2f}h)", flush=True)
+
+    # Also write combined local manifest.jsonl for local-only workflows
+    combined_manifest = args.out_dir / "manifest.jsonl"
+    with combined_manifest.open("w", encoding="utf-8") as out_mf:
+        for mf_path in sorted(args.out_dir.glob("manifest_*.jsonl")):
+            out_mf.write(mf_path.read_text(encoding="utf-8"))
 
     if args.push_to_hub:
         from huggingface_hub import HfApi
