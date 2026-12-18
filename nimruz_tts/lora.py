@@ -1,0 +1,171 @@
+"""Targeted Hybrid LoRA adapter for Caramel-2 fine-tuning and clean weight merging.
+
+Matches the proven caramel-2-tr adaptation layout:
+- LoRA (r=64, alpha=64) across all 210 linear layers in base_lm (14L x 7),
+  residual_lm (4L x 7), and feat_decoder.estimator (12L x 7) = 30 * 7 = 210 layers.
+- Directly unfrozen: base_lm.embed_tokens, fsq_layer (STE), stop_proj, stop_head,
+  enc_to_lm_proj, lm_to_dit_proj, res_to_dit_proj, fusion_concat_proj.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Dict, Iterable, Tuple
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from nimruz_tts.model_torch import CaramelTorchModel
+
+TARGET_LINEAR_NAMES = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
+
+
+class LoRALinear(nn.Module):
+    def __init__(
+        self,
+        base: nn.Linear,
+        r: int = 64,
+        alpha: float = 64.0,
+        dropout: float = 0.0,
+        trainable_dtype: torch.dtype | None = None,
+    ):
+        super().__init__()
+        self.base = base
+        self.r = r
+        self.alpha = float(alpha)
+        self.scaling = self.alpha / float(r)
+        self.dropout = nn.Dropout(dropout) if dropout > 0.0 else nn.Identity()
+
+        for p in self.base.parameters():
+            p.requires_grad_(False)
+
+        dtype = trainable_dtype if trainable_dtype is not None else base.weight.dtype
+        device = base.weight.device
+        self.lora_A = nn.Parameter(torch.empty((r, base.in_features), device=device, dtype=dtype))
+        self.lora_B = nn.Parameter(torch.zeros((base.out_features, r), device=device, dtype=dtype))
+        nn.init.kaiming_uniform_(self.lora_A, a=math.sqrt(5))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.base(x.to(self.base.weight.dtype))
+        xd = self.dropout(x).to(self.lora_A.dtype)
+        delta = F.linear(F.linear(xd, self.lora_A), self.lora_B) * self.scaling
+        return out + delta.to(out.dtype)
+
+    @torch.no_grad()
+    def merged_linear(self) -> nn.Linear:
+        w = self.base.weight.float() + (self.lora_B.float() @ self.lora_A.float()) * self.scaling
+        merged = nn.Linear(
+            self.base.in_features,
+            self.base.out_features,
+            bias=self.base.bias is not None,
+            device=self.base.weight.device,
+            dtype=self.base.weight.dtype,
+        )
+        merged.weight.copy_(w.to(self.base.weight.dtype))
+        if self.base.bias is not None:
+            merged.bias.copy_(self.base.bias)
+        return merged
+
+
+def _inject_lora(
+    root: nn.Module,
+    target_names: Iterable[str],
+    r: int,
+    alpha: float,
+    dropout: float,
+    trainable_dtype: torch.dtype | None = None,
+) -> int:
+    targets = set(target_names)
+    count = 0
+    for _, module in list(root.named_modules()):
+        for child_name, child in list(module.named_children()):
+            if child_name in targets and isinstance(child, nn.Linear):
+                setattr(
+                    module,
+                    child_name,
+                    LoRALinear(child, r=r, alpha=alpha, dropout=dropout, trainable_dtype=trainable_dtype),
+                )
+                count += 1
+    return count
+
+
+def apply_caramel_hybrid_lora(
+    model: CaramelTorchModel,
+    r: int = 64,
+    alpha: float = 64.0,
+    dropout: float = 0.0,
+    trainable_dtype: torch.dtype | None = None,
+) -> Dict[str, int]:
+    """Freeze base weights, attach LoRA to all 210 LM/DiT linear layers, unfreeze key heads/embeddings.
+
+    Set `trainable_dtype=torch.float32` when training with FP16 GradScaler (e.g. Kaggle T4).
+    """
+    for p in model.parameters():
+        p.requires_grad_(False)
+
+    n_base = _inject_lora(model.base_lm, TARGET_LINEAR_NAMES, r=r, alpha=alpha, dropout=dropout, trainable_dtype=trainable_dtype)
+    n_res = _inject_lora(model.residual_lm, TARGET_LINEAR_NAMES, r=r, alpha=alpha, dropout=dropout, trainable_dtype=trainable_dtype)
+    n_dit = _inject_lora(model.estimator.decoder, TARGET_LINEAR_NAMES, r=r, alpha=alpha, dropout=dropout, trainable_dtype=trainable_dtype)
+
+    unfrozen_modules = (
+        model.base_lm.embed_tokens,
+        model.fsq_layer,
+        model.stop_proj,
+        model.stop_head,
+        model.enc_to_lm_proj,
+        model.lm_to_dit_proj,
+        model.res_to_dit_proj,
+        model.fusion_concat_proj,
+    )
+    for mod in unfrozen_modules:
+        if trainable_dtype is not None:
+            mod.to(dtype=trainable_dtype)
+        for p in mod.parameters():
+            p.requires_grad_(True)
+
+    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    total = sum(p.numel() for p in model.parameters())
+    return {
+        "lora_layers_base_lm": n_base,
+        "lora_layers_residual_lm": n_res,
+        "lora_layers_dit": n_dit,
+        "lora_layers_total": n_base + n_res + n_dit,
+        "trainable_params": trainable,
+        "total_params": total,
+    }
+
+
+def extract_trainable_state_dict(model: nn.Module, save_dtype: torch.dtype = torch.bfloat16) -> Dict[str, torch.Tensor]:
+    """Return only trainable parameters (~445 MB in bf16) for fast Hub checkpointing."""
+    return {
+        name: param.detach().to(device="cpu", dtype=save_dtype).contiguous()
+        for name, param in model.named_parameters()
+        if param.requires_grad
+    }
+
+
+def load_trainable_state_dict(model: nn.Module, state: Dict[str, torch.Tensor]) -> int:
+    """Load saved trainable parameters back into a LoRA-wrapped model."""
+    named = dict(model.named_parameters())
+    loaded = 0
+    with torch.no_grad():
+        for name, tensor in state.items():
+            if name not in named:
+                raise KeyError(f"Checkpoint parameter {name!r} not found in model")
+            p = named[name]
+            p.copy_(tensor.to(device=p.device, dtype=p.dtype))
+            loaded += 1
+    return loaded
+
+
+@torch.no_grad()
+def merge_caramel_lora(model: CaramelTorchModel) -> int:
+    """Replace every LoRALinear in-place with a merged nn.Linear for standalone safetensors export."""
+    merged = 0
+    for _, module in list(model.named_modules()):
+        for child_name, child in list(module.named_children()):
+            if isinstance(child, LoRALinear):
+                setattr(module, child_name, child.merged_linear())
+                merged += 1
+    return merged

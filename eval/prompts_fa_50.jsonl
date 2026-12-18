@@ -1,0 +1,50 @@
+{"id": "conv_01", "category": "conversational", "tone": "normal", "text": "سلام! خوبی؟ خیلی وقته خبری ازت نبود، چیکار می‌کنی این روزا؟"}
+{"id": "conv_02", "category": "conversational", "tone": "normal", "text": "ببین، ترافیک تهران امروز واقعاً وحشتناکه، فکر کنم ده دقیقه دیر برسم."}
+{"id": "conv_03", "category": "conversational", "tone": "normal", "text": "یه لحظه گوشی دستت باشه، الان کلید رو پیدا می‌کنم میام پایین."}
+{"id": "conv_04", "category": "conversational", "tone": "normal", "text": "راستش اولش مطمئن نبودم، ولی الان که فکرشو می‌کنم ایده خیلی خوبیه."}
+{"id": "conv_05", "category": "conversational", "tone": "normal", "text": "شام چی بخوریم امشب؟ حال داری بریم بیرون یا سفارش بدیم؟"}
+{"id": "conv_06", "category": "conversational", "tone": "normal", "text": "آره بابا، دیروز بهش زنگ زدم ولی جواب نداد، شاید سرش شلوغ بوده."}
+{"id": "conv_07", "category": "conversational", "tone": "normal", "text": "هوای آخر هفته قراره آفتابی باشه، اگه پایه‌ای بریم شمال یه چرخی بزنیم."}
+{"id": "conv_08", "category": "conversational", "tone": "normal", "text": "ببخشید، می‌شه یه بار دیگه آدرس رو برام بفرستی؟ پیام قبلیت پاک شده."}
+{"id": "conv_09", "category": "conversational", "tone": "normal", "text": "چقدر قهوه اینجا خوشمزه‌ست، دفعه بعدی هم حتماً باید بیایم همینجا."}
+{"id": "conv_10", "category": "conversational", "tone": "normal", "text": "خیالت راحت باشه، تا فردا ظهر همه‌چیز رو آماده می‌کنم و می‌فرستم."}
+{"id": "formal_01", "category": "formal", "tone": "normal", "text": "در گزارش جدید سازمان هواشناسی، پیش‌بینی شده است که دمای هوا در مناطق مرکزی کاهش یابد."}
+{"id": "formal_02", "category": "formal", "tone": "normal", "text": "پژوهشگران دانشگاه تهران موفق به طراحی سامانه هوشمندی برای پردازش گفتار فارسی شدند."}
+{"id": "formal_03", "category": "formal", "tone": "normal", "text": "کتابخانه ملی ایران یکی از بزرگ‌ترین گنجینه‌های نسخه‌های خطی در خاورمیانه به شمار می‌رود."}
+{"id": "formal_04", "category": "formal", "tone": "normal", "text": "برای حفظ سلامت روان، خواب کافی و فعالیت بدنی منظم نقشی بسیار تعیین‌کننده دارند."}
+{"id": "formal_05", "category": "formal", "tone": "normal", "text": "این نشست علمی با حضور استادان، پژوهشگران و دانشجویان از سراسر کشور برگزار شد."}
+{"id": "formal_06", "category": "formal", "tone": "normal", "text": "توسعه زیرساخت‌های دیجیتال می‌تواند بهره‌وری کسب‌وکارهای کوچک را به‌طور چشمگیری افزایش دهد."}
+{"id": "formal_07", "category": "formal", "tone": "normal", "text": "معماری سنتی ایران با بهره‌گیری از بادگیرها و حیاط‌های مرکزی، با اقلیم کویری سازگار شده است."}
+{"id": "formal_08", "category": "formal", "tone": "normal", "text": "در پایان جلسه، اعضای هیئت مدیره بر ضرورت شفافیت مالی و برنامه‌ریزی بلندمدت تأکید کردند."}
+{"id": "ezafe_01", "category": "ezafe_homograph", "tone": "normal", "text": "شیر تازه را روی میز گذاشتم و شیر آب آشپزخانه را محکم بستم."}
+{"id": "ezafe_02", "category": "ezafe_homograph", "tone": "normal", "text": "پژوهشگاهِ ژئوفیزیکِ کشور گزارشِ زلزلهٔ دیشب را منتشر کرد."}
+{"id": "ezafe_03", "category": "ezafe_homograph", "tone": "normal", "text": "کشاورز زمین را برای کشت پاییزی آماده کرد و آفت‌ها را از بین برد."}
+{"id": "ezafe_04", "category": "ezafe_homograph", "tone": "normal", "text": "در خانه قدیمی مادربزرگ، صدای پرندگان صبحگاهی و بوی چای تازه پیچیده بود."}
+{"id": "ezafe_05", "category": "ezafe_homograph", "tone": "normal", "text": "کتابِ شعرِ حافظ را از قفسهٔ چوبیِ اتاقِ مطالعه برداشتم."}
+{"id": "ezafe_06", "category": "ezafe_homograph", "tone": "normal", "text": "دورِ میدان شلوغ بود، اما خانه ما از مرکز شهر خیلی دور نیست."}
+{"id": "ezafe_07", "category": "ezafe_homograph", "tone": "normal", "text": "پنجرهٔ بزرگِ گالریِ نقاشی رو به باغِ سرسبزِ چنارها باز می‌شد."}
+{"id": "ezafe_08", "category": "ezafe_homograph", "tone": "normal", "text": "گلِ سرخِ باغچه در گرمایِ تابستان نیاز به آبیاریِ منظم دارد."}
+{"id": "num_01", "category": "numbers_dates", "tone": "normal", "text": "جلسه ما در تاریخ ۱۴۰۵/۰۹/۲۶ ساعت ۱۵:۳۰ در طبقه ۴ برگزار می‌شود."}
+{"id": "num_02", "category": "numbers_dates", "tone": "normal", "text": "مبلغ کل فاکتور ۱,۸۵۰,۰۰۰ تومان شده که شامل ۹٪ مالیات بر ارزش افزوده است."}
+{"id": "num_03", "category": "numbers_dates", "tone": "normal", "text": "دمای هوا امشب به منفی ۴ درجه می‌رسد و سرعت باد ۲۸ کیلومتر بر ساعت است."}
+{"id": "num_04", "category": "numbers_dates", "tone": "normal", "text": "نسخه ۲.۵ این برنامه ۳۷٪ سریع‌تر از نسخه قبلی کار می‌کند."}
+{"id": "num_05", "category": "numbers_dates", "tone": "normal", "text": "قطار ساعت ۰۷:۴۵ حرکت می‌کند و تا ساعت ۱۳:۲۰ به ایستگاه مشهد می‌رسد."}
+{"id": "num_06", "category": "numbers_dates", "tone": "normal", "text": "از میان ۱۲۵ شرکت‌کننده، نفر ۱ و نفر ۳ موفق به دریافت جایزه شدند."}
+{"id": "num_07", "category": "numbers_dates", "tone": "normal", "text": "قرارداد جدید در تاریخ 2026-12-16 با بودجه ۵۰۰ میلیون ریال امضا شد."}
+{"id": "num_08", "category": "numbers_dates", "tone": "normal", "text": "مدل Caramel-2 روی مک‌بوک در 0.2 ثانیه اولین بخش صدا را پخش می‌کند."}
+{"id": "pause_01", "category": "pause_hesitation", "tone": "thinking", "text": "یه ثانیه صبر کن، <p:500> الان یادم اومد! کلیدها رو روی میز آشپزخونه جا گذاشتم."}
+{"id": "pause_02", "category": "pause_hesitation", "tone": "normal", "text": "خب... <p:200> راستش نمی‌دونم چی بگم، <p:500> بذار یه کم بیشتر فکر کنم."}
+{"id": "pause_03", "category": "pause_hesitation", "tone": "thinking", "text": "یعنی... ببین، <p:500> اگه از این راه بریم شاید نیم ساعت زودتر برسیم."}
+{"id": "pause_04", "category": "pause_hesitation", "tone": "normal", "text": "سلام به همه! <p:900> امروز می‌خوایم درباره یه موضوع خیلی جذاب صحبت کنیم."}
+{"id": "pause_05", "category": "pause_hesitation", "tone": "normal", "text": "اِ... <p:200> صبر کن ببینم، تو واقعاً اون خونه رو اجاره کردی؟"}
+{"id": "pause_06", "category": "pause_hesitation", "tone": "normal", "text": "قدم اول، <p:200> فایل رو باز کن؛ <p:500> قدم دوم، روی دکمه ذخیره بزن."}
+{"id": "tone_normal_01", "category": "tones", "tone": "normal", "text": "این یک نمونه گفتار عادی با لحن طبیعی و آرام برای ارزیابی کیفیت صداست."}
+{"id": "tone_thinking_01", "category": "tones", "tone": "thinking", "text": "بذار ببینم... اگه این دو تا بخش رو جابه‌جا کنیم، شاید نتیجه خیلی تمیزتر بشه."}
+{"id": "tone_thinking_02", "category": "tones", "tone": "thinking", "text": "ممکنه حق با تو باشه، ولی بهتره قبل از تصمیم نهایی آمار رو دوباره چک کنیم."}
+{"id": "tone_happy_01", "category": "tones", "tone": "happy", "text": "چه خبر فوق‌العاده‌ای! واقعاً از ته دل برات خوشحالم، حق تو بود این موفقیت!"}
+{"id": "tone_happy_02", "category": "tones", "tone": "happy", "text": "باورم نمی‌شه بالاخره همه‌مون بعد از این همه مدت دوباره دور هم جمع شدیم!"}
+{"id": "tone_excited_01", "category": "tones", "tone": "excited", "text": "وای! سریع بیا ببین چی شده، دقیقاً همون چیزی که منتظرش بودیم بالاخره آماده شد!"}
+{"id": "tone_excited_02", "category": "tones", "tone": "excited", "text": "فوق‌العاده‌ست! این بهترین نتیجه‌ای بود که تا حالا توی کل این پروژه گرفتیم!"}
+{"id": "tone_serious_01", "category": "tones", "tone": "serious", "text": "لطفاً به این نکته با دقت کامل توجه کنید؛ هرگونه خطا در این مرحله قابل جبران نیست."}
+{"id": "tone_serious_02", "category": "tones", "tone": "serious", "text": "وضعیت کاملاً جدی است و باید تا پایان امروز تصمیم قطعی و روشنی بگیریم."}
+{"id": "tone_shout_01", "category": "tones", "tone": "shout", "text": "هی! صدام رو می‌شنوی؟ سریع بیا اینجا، قطار الان داره حرکت می‌کنه!"}

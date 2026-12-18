@@ -1,0 +1,255 @@
+"""Latent-shard PyTorch Dataset for Caramel-2 Persian TTS fine-tuning.
+
+Features:
+- Loads compact float16 AudioVAE V2 latent shards (~11.5 MB / hr of audio).
+- Builds exact Caramel-2 sequence layout:
+    [optional: REF_START(103), ref_patches, REF_END(104)]
+    [BOS(1), (style) text_tokens, AUDIO_START(101)]
+    [target_patches...]
+- On-the-fly same-speaker <p:200/500/900> pause splicing in latent space (zero audio decode).
+- Stochastic mixed plain / Harakat diacritic sampling when `text_harakat` is present.
+- Source upweighting (e.g. studio anchors 3x, Caramel-2 replay ~10%).
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import re
+from collections import defaultdict
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import torch
+from tokenizers import Tokenizer
+from torch.utils.data import Dataset
+
+from nimruz_tts.model_torch import (
+    AUDIO_START_ID,
+    BOS_ID,
+    PAUSE_TOKENS,
+    REF_AUDIO_END_ID,
+    REF_AUDIO_START_ID,
+)
+
+CARAMEL_STYLES = {
+    "normal": "",
+    "thinking": "thoughtful and warm, speaking clearly with little pauses",
+    "happy": "warm, smiling, cheerful tone",
+    "excited": "joyful, warm and animated, speaking clearly at an easy pace",
+    "serious": "serious, lower pitched, slow and restrained",
+    "shout": "shouting loudly, projecting the voice over a long distance",
+}
+PAUSE_RE = re.compile("(" + "|".join(map(re.escape, PAUSE_TOKENS)) + ")")
+# 1 patch = 160 ms at 6.25 Hz
+PAUSE_PATCH_COUNTS = {"<p:200>": 1, "<p:500>": 3, "<p:900>": 6}
+
+
+class CaramelTextTokenizer:
+    def __init__(self, path: str | Path):
+        self._tok = Tokenizer.from_file(str(path))
+
+    def encode(self, text: str) -> List[int]:
+        text = re.sub(r"\s+", " ", text.strip())
+        ids = [BOS_ID]
+        for chunk in PAUSE_RE.split(text):
+            if chunk in PAUSE_TOKENS:
+                ids.append(PAUSE_TOKENS[chunk])
+            elif chunk.strip():
+                ids.extend(self._tok.encode(chunk.strip(), add_special_tokens=False).ids)
+        return ids
+
+
+def _mix_harakat(plain: str, harakat: str, rng: random.Random) -> str:
+    if not harakat or harakat == plain:
+        return plain
+    u = rng.random()
+    if u < 0.50:
+        return plain
+    if u < 0.85:
+        return harakat
+    # Partial word-level Harakat (~35% of words marked)
+    pw, hw = plain.split(), harakat.split()
+    if len(pw) != len(hw):
+        return harakat
+    return " ".join(h if rng.random() < 0.35 else p for p, h in zip(pw, hw))
+
+
+class CaramelLatentDataset(Dataset):
+    """In-memory or shard-cached latent dataset (~1.15 GB RAM for 100h of audio)."""
+
+    def __init__(
+        self,
+        data_dir: str | Path,
+        tokenizer_path: str | Path,
+        source_weights: Optional[Dict[str, int]] = None,
+        ref_audio_prob: float = 0.75,
+        pause_splice_prob: float = 0.15,
+        max_ref_patches: int = 56,
+        max_total_len: int = 512,
+        seed: int = 42,
+    ):
+        self.data_dir = Path(data_dir)
+        self.tokenizer = CaramelTextTokenizer(tokenizer_path)
+        self.ref_audio_prob = ref_audio_prob
+        self.pause_splice_prob = pause_splice_prob
+        self.max_ref_patches = max_ref_patches
+        self.max_total_len = max_total_len
+        self.rng = random.Random(seed)
+
+        sil_path = self.data_dir / "silence_patch.pt"
+        if sil_path.exists():
+            self.silence_patch = torch.load(sil_path, map_location="cpu", weights_only=True).to(torch.float16)
+        else:
+            self.silence_patch = torch.zeros((1, 4, 64), dtype=torch.float16)
+
+        self.items: List[dict] = []
+        self.by_speaker: Dict[str, List[int]] = defaultdict(list)
+
+        shard_files = sorted(self.data_dir.glob("shard_*.pt"))
+        if not shard_files:
+            raise FileNotFoundError(f"No shard_*.pt files found in {self.data_dir}")
+
+        for sf_path in shard_files:
+            rows = torch.load(sf_path, map_location="cpu", weights_only=False)
+            for row in rows:
+                idx = len(self.items)
+                self.items.append(row)
+                self.by_speaker[row["speaker"]].append(idx)
+
+        # Build weighted sampling table (e.g. upweight studio anchors like mana 3x)
+        weights = source_weights or {"mana": 3, "caramel2_replay": 2}
+        self.index_map: List[int] = []
+        for idx, item in enumerate(self.items):
+            rep = max(1, int(weights.get(item["source"], 1)))
+            self.index_map.extend([idx] * rep)
+
+    def __len__(self) -> int:
+        return len(self.index_map)
+
+    def _pick_same_speaker_other(self, speaker: str, exclude_idx: int) -> Optional[int]:
+        pool = self.by_speaker.get(speaker, [])
+        if len(pool) < 2:
+            return None
+        for _ in range(5):
+            cand = self.rng.choice(pool)
+            if cand != exclude_idx:
+                return cand
+        return None
+
+    def __getitem__(self, pos: int) -> Dict[str, torch.Tensor]:
+        idx = self.index_map[pos]
+        item = self.items[idx]
+        speaker = item["speaker"]
+        style = item.get("style", "normal")
+        text = _mix_harakat(item["text"], item.get("text_harakat", ""), self.rng)
+        latents = item["latents"]  # (T_p, 4, 64) float16
+
+        # Optional same-speaker <p:200/500/900> pause splicing in latent space
+        if self.pause_splice_prob > 0 and self.rng.random() < self.pause_splice_prob and "<p:" not in text:
+            other_idx = self._pick_same_speaker_other(speaker, idx)
+            if other_idx is not None:
+                other = self.items[other_idx]
+                if other.get("lang", "fa") == item.get("lang", "fa"):
+                    tag = self.rng.choice(tuple(PAUSE_PATCH_COUNTS.keys()))
+                    n_sil = PAUSE_PATCH_COUNTS[tag]
+                    other_text = _mix_harakat(other["text"], other.get("text_harakat", ""), self.rng)
+                    if latents.shape[0] + n_sil + other["latents"].shape[0] <= 140:
+                        text = f"{text} {tag} {other_text}"
+                        sil = self.silence_patch.repeat(n_sil, 1, 1)
+                        latents = torch.cat([latents, sil, other["latents"]], dim=0)
+
+        # Build style-prefixed text tokens + AUDIO_START_ID
+        style_desc = CARAMEL_STYLES.get(style, "")
+        prompt_text = f"({style_desc}){text}" if style_desc else text
+        text_ids = self.tokenizer.encode(prompt_text) + [AUDIO_START_ID]
+
+        # Optional reference speaker audio prefix [103, ref_patches, 104] (loss_mask = 0)
+        ref_patches = None
+        if self.ref_audio_prob > 0 and self.rng.random() < self.ref_audio_prob:
+            ref_idx = self._pick_same_speaker_other(speaker, idx)
+            if ref_idx is not None:
+                rp = self.items[ref_idx]["latents"]
+                if rp.shape[0] > self.max_ref_patches:
+                    start = self.rng.randint(0, rp.shape[0] - self.max_ref_patches)
+                    rp = rp[start : start + self.max_ref_patches]
+                ref_patches = rp
+
+        # Assemble unified sequence tensors
+        n_tgt = latents.shape[0]
+        n_txt = len(text_ids)
+        n_ref = (ref_patches.shape[0] + 2) if ref_patches is not None else 0
+        total_len = n_ref + n_txt + n_tgt
+
+        # If too long, drop ref prefix first
+        if total_len > self.max_total_len and ref_patches is not None:
+            ref_patches = None
+            n_ref = 0
+            total_len = n_txt + n_tgt
+
+        tokens = torch.zeros(total_len, dtype=torch.long)
+        text_mask = torch.zeros(total_len, dtype=torch.float32)
+        audio_mask = torch.zeros(total_len, dtype=torch.float32)
+        loss_mask = torch.zeros(total_len, dtype=torch.float32)
+        stop_labels = torch.zeros(total_len, dtype=torch.long)
+        audio_feats = torch.zeros((total_len, 4, 64), dtype=torch.float16)
+
+        cur = 0
+        if ref_patches is not None:
+            rlen = ref_patches.shape[0]
+            tokens[cur] = REF_AUDIO_START_ID
+            text_mask[cur] = 1.0
+            cur += 1
+            audio_feats[cur : cur + rlen] = ref_patches
+            audio_mask[cur : cur + rlen] = 1.0
+            cur += rlen
+            tokens[cur] = REF_AUDIO_END_ID
+            text_mask[cur] = 1.0
+            cur += 1
+
+        tokens[cur : cur + n_txt] = torch.tensor(text_ids, dtype=torch.long)
+        text_mask[cur : cur + n_txt] = 1.0
+        cur += n_txt
+
+        audio_feats[cur : cur + n_tgt] = latents
+        audio_mask[cur : cur + n_tgt] = 1.0
+        loss_mask[cur : cur + n_tgt] = 1.0
+        stop_labels[cur + n_tgt - 1] = 1
+
+        return {
+            "text_tokens": tokens,
+            "text_mask": text_mask,
+            "audio_feats": audio_feats,
+            "audio_mask": audio_mask,
+            "loss_mask": loss_mask,
+            "stop_labels": stop_labels,
+        }
+
+
+def collate_caramel_batch(batch: List[Dict[str, torch.Tensor]]) -> Dict[str, torch.Tensor]:
+    max_t = max(b["text_tokens"].shape[0] for b in batch)
+    B = len(batch)
+    text_tokens = torch.zeros((B, max_t), dtype=torch.long)
+    text_mask = torch.zeros((B, max_t), dtype=torch.float32)
+    audio_feats = torch.zeros((B, max_t, 4, 64), dtype=torch.float16)
+    audio_mask = torch.zeros((B, max_t), dtype=torch.float32)
+    loss_mask = torch.zeros((B, max_t), dtype=torch.float32)
+    stop_labels = torch.zeros((B, max_t), dtype=torch.long)
+
+    for i, b in enumerate(batch):
+        t = b["text_tokens"].shape[0]
+        text_tokens[i, :t] = b["text_tokens"]
+        text_mask[i, :t] = b["text_mask"]
+        audio_feats[i, :t] = b["audio_feats"]
+        audio_mask[i, :t] = b["audio_mask"]
+        loss_mask[i, :t] = b["loss_mask"]
+        stop_labels[i, :t] = b["stop_labels"]
+
+    return {
+        "text_tokens": text_tokens,
+        "text_mask": text_mask,
+        "audio_feats": audio_feats,
+        "audio_mask": audio_mask,
+        "loss_mask": loss_mask,
+        "stop_labels": stop_labels,
+    }
