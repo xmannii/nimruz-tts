@@ -12,6 +12,7 @@ Hugging Face Hub push & resume, plus clean timeout exit (`--max-hours 11.0`) for
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from contextlib import nullcontext
 import json
 import math
@@ -108,6 +109,8 @@ def main() -> None:
     parser.add_argument("--push-to-hub", type=str, default="", help="Private HF model repo for checkpoint backup")
     parser.add_argument("--max-hours", type=float, default=11.0, help="Graceful stop before Kaggle 12h timeout")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--require-full-mix", action="store_true",
+                        help="Require all four Pashmak sources and the expanded replay set")
     args = parser.parse_args()
 
     rank, local_rank, world_size, device = setup_distributed()
@@ -162,16 +165,23 @@ def main() -> None:
     optimizer = build_optimizer(trainable_params, lr=args.lr, weight_decay=args.weight_decay, use_8bit=args.use_8bit_adam)
     scaler = torch.amp.GradScaler("cuda", enabled=use_scaler) if device.type == "cuda" else None
 
+    effective_batch = args.batch_size * args.grad_accum * world_size
     dataset = CaramelLatentDataset(
         data_dir=args.data_dir,
         tokenizer_path=args.weights_dir / "tokenizer.json",
         seed=args.seed + rank,
+        schedule_size=args.max_steps * effective_batch,
+        schedule_seed=args.seed,
+        skip_rows=start_step * effective_batch,
+        require_full_mix=args.require_full_mix,
     )
-    sampler = DistributedSampler(dataset, num_replicas=world_size, rank=rank, shuffle=True) if world_size > 1 else None
+    sampler = None
+    if world_size > 1:
+        sampler = DistributedSampler(dataset, num_replicas=world_size, rank=rank, shuffle=not dataset.full_mix)
     loader = DataLoader(
         dataset,
         batch_size=args.batch_size,
-        shuffle=(sampler is None),
+        shuffle=(sampler is None and not dataset.full_mix),
         sampler=sampler,
         collate_fn=collate_caramel_batch,
         num_workers=0,
@@ -180,6 +190,10 @@ def main() -> None:
 
     if is_main:
         print(f"Dataset ready: {len(dataset.items)} unique clips, {len(dataset)} weighted rows", flush=True)
+        counts = Counter(dataset.items[i]["source"] for i in dataset.index_map)
+        print(f"Scheduled examples by source: {dict(counts)}", flush=True)
+        paired = sum(len(pool) for pool in dataset.by_speaker.values() if len(pool) > 1)
+        print(f"Speaker pairing: {paired} eligible clips, {len(dataset.items) - paired} target-only", flush=True)
 
     model.train()
     optimizer.zero_grad(set_to_none=True)

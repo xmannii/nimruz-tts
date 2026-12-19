@@ -44,14 +44,14 @@ Our Pashmak-1 setup (`nimruz_tts/lora.py`, `train/dataset.py`, `train/train_cara
   - LoRA (`r=64, alpha=64, dropout=0.05`) on all **210** linear layers (`q/k/v/o/gate/up/down_proj`) across `base_lm` (98), `residual_lm` (28), and `feat_decoder.estimator` (84).
   - Directly unfrozen: `base_lm.embed_tokens`, `fsq_layer` (STE), `stop_proj`, `stop_head`, `enc_to_lm_proj`, `lm_to_dit_proj`, `res_to_dit_proj`, `fusion_concat_proj`.
 - **Sequence & Conditioning (`train/dataset.py`):**
-  - 75% of clips prepend a **different clip from the same speaker** (`[103, ref_patches, 104]`, `loss_mask=0`) → teaches speaker-identity disentanglement so `bake_voices.py` can clone **any** new 6–10 s Persian voice cleanly.
+  - Eligible clips request a **different clip from the same speaker** with probability 0.75 (`[103, ref_patches, 104]`, `loss_mask=0`). Both target clips are excluded after pause splicing. Nava recording IDs and ambiguous labels are target-only.
   - 15% of clips perform **on-the-fly same-speaker `<p:200/500/900>` pause splicing** in latent space using pre-encoded `silence_patch.pt` (1, 3, or 6 patches = 160 / 480 / 960 ms).
   - Style prefix `({STYLES[style]}){text}` applied for non-`normal` clips (`thinking`, `happy`, `excited`, `serious`, `shout`).
-  - Source upweighting: `mana` = 3× (studio anchor, `avg HNR=0.822`), `caramel2_replay` = 2× (preserves 6 tones + English code-switching).
+  - The full run schedules 40% Mana, 45% Neyshekar, 10% Nava and 5% Caramel-2 English replay by primary clip count. Each source cycles through shuffled clips before reuse. Both ranks split one deterministic schedule. References and splices are additional conditioning and augmentation.
 - **Loss (`CaramelTorchModel.compute_training_loss`):**
   - Conditional Flow Matching MSE (`log-norm` timestep `t = sigmoid(N(-0.4, 1.0))`, `cfg_drop_rate=0.1`) + `stop_head` Cross-Entropy (`stop_labels=1` on final target patch only).
 - **Schedule & Export (`train/export_mlx.py`):**
-  - `eff_bs=16` (`batch=1 × 2 GPUs × grad_accum=8` on Kaggle `2× T4`), cosine LR `1.2e-4 → 1.5e-5`, 4,500 steps, 3-way WARP checkpoint averaging (e.g. `0.35·s3000 + 0.25·s3750 + 0.40·s4500`), mathematically merged back into a standalone 2.20 GB `model.safetensors`.
+  - `eff_bs=16` (`batch=1 × 2 GPUs × grad_accum=8` on Kaggle `2× T4`), cosine LR `1.2e-4 → 1.5e-5`, 4,500 steps, 3-way WARP checkpoint averaging (e.g. `0.35·s3000 + 0.25·s3500 + 0.40·s4500`), mathematically merged back into a standalone 2.20 GB `model.safetensors`.
 
 ---
 

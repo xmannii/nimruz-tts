@@ -8,7 +8,7 @@ Features:
     [target_patches...]
 - On-the-fly same-speaker <p:200/500/900> pause splicing in latent space (zero audio decode).
 - Stochastic mixed plain / Harakat diacritic sampling when `text_harakat` is present.
-- Source upweighting (e.g. studio anchors 3x, Caramel-2 replay ~10%).
+- Deterministic source quotas for the full run, with a fallback for small pilots.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import random
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -43,6 +43,35 @@ CARAMEL_STYLES = {
 PAUSE_RE = re.compile("(" + "|".join(map(re.escape, PAUSE_TOKENS)) + ")")
 # 1 patch = 160 ms at 6.25 Hz
 PAUSE_PATCH_COUNTS = {"<p:200>": 1, "<p:500>": 3, "<p:900>": 6}
+
+# Percentages of primary training examples, before references and pause splices.
+PASHMAK_MIX = {"mana": 40, "neyshekar": 45, "nava_yt": 10, "caramel2_replay": 5}
+
+
+def mixed_indices(items: List[dict], total: int, seed: int) -> List[int]:
+    """Make one shared schedule for all ranks. Exhaust each source before reusing clips."""
+    pools = defaultdict(list)
+    for idx, row in enumerate(items):
+        pools[row["source"]].append(idx)
+    if pools.keys() != PASHMAK_MIX.keys():
+        raise ValueError(f"Expected sources {sorted(PASHMAK_MIX)}, got {sorted(pools)}")
+
+    rng = random.Random(seed)
+    schedule = []
+    cumulative = 0
+    draws = {}
+    for source, percent in PASHMAK_MIX.items():
+        cumulative += percent
+        count = round(total * cumulative / 100) - len(schedule)
+        schedule.extend([source] * count)
+        pool = pools[source]
+        order = []
+        while len(order) < count:
+            rng.shuffle(pool)
+            order.extend(pool[:count - len(order)])
+        draws[source] = iter(order)
+    rng.shuffle(schedule)
+    return [next(draws[source]) for source in schedule]
 
 
 class CaramelTextTokenizer:
@@ -79,6 +108,24 @@ def _mix_harakat(plain: str, harakat: str, rng: random.Random) -> str:
     return " ".join(h if rng.random() < 0.35 else p for p, h in zip(pw, hw))
 
 
+def speaker_key(row: dict) -> Optional[Tuple[str, str]]:
+    """Return a source-local recorder key, or None for target-only clips.
+
+    Existing Nava shards store recording_id in speaker. Legacy Sidon labels
+    can be video or shard IDs and cannot safely be used as voice identities.
+    """
+    source = row["source"]
+    if source not in {"mana", "neyshekar", "caramel2_replay", "local"}:
+        return None
+    speaker = str(row.get("speaker") or "").strip()
+    label = speaker.removeprefix(f"{source}:").strip().lower()
+    if label in {"", "none", "null", "unknown", "unk", "nan", "-1", "local_0"}:
+        return None
+    if source != "mana" and label == f"{source}_spk0":
+        return None
+    return source, speaker
+
+
 class CaramelLatentDataset(Dataset):
     """In-memory or shard-cached latent dataset (~1.15 GB RAM for 100h of audio)."""
 
@@ -92,6 +139,10 @@ class CaramelLatentDataset(Dataset):
         max_ref_patches: int = 56,
         max_total_len: int = 512,
         seed: int = 42,
+        schedule_size: Optional[int] = None,
+        schedule_seed: int = 42,
+        skip_rows: int = 0,
+        require_full_mix: bool = False,
     ):
         self.data_dir = Path(data_dir)
         self.tokenizer = CaramelTextTokenizer(tokenizer_path)
@@ -108,7 +159,7 @@ class CaramelLatentDataset(Dataset):
             self.silence_patch = torch.zeros((1, 4, 64), dtype=torch.float16)
 
         self.items: List[dict] = []
-        self.by_speaker: Dict[str, List[int]] = defaultdict(list)
+        self.by_speaker: Dict[Tuple[str, str], List[int]] = defaultdict(list)
 
         shard_files = sorted(self.data_dir.glob("shard_*.pt"))
         if not shard_files:
@@ -119,9 +170,21 @@ class CaramelLatentDataset(Dataset):
             for row in rows:
                 idx = len(self.items)
                 self.items.append(row)
-                self.by_speaker[row["speaker"]].append(idx)
+                key = speaker_key(row)
+                if key is not None:
+                    self.by_speaker[key].append(idx)
 
-        # Build weighted sampling table (e.g. upweight studio anchors like mana 3x)
+        counts = Counter(row["source"] for row in self.items)
+        self.full_mix = source_weights is None and counts.keys() == PASHMAK_MIX.keys()
+        if require_full_mix and (not self.full_mix or counts["caramel2_replay"] < 800):
+            raise ValueError(f"Incomplete or unexpected full training dataset: {dict(counts)}")
+        if self.full_mix:
+            # Each rank gets the same plan. Only augmentation uses the rank-specific seed.
+            size = schedule_size if schedule_size is not None else len(self.items)
+            self.index_map = mixed_indices(self.items, size, schedule_seed)[skip_rows:]
+            return
+
+        # Small pilots and local smoke tests can run on a subset of sources.
         weights = source_weights or {"mana": 3, "caramel2_replay": 2}
         self.index_map: List[int] = []
         for idx, item in enumerate(self.items):
@@ -131,27 +194,31 @@ class CaramelLatentDataset(Dataset):
     def __len__(self) -> int:
         return len(self.index_map)
 
-    def _pick_same_speaker_other(self, speaker: str, exclude_idx: int) -> Optional[int]:
-        pool = self.by_speaker.get(speaker, [])
-        if len(pool) < 2:
+    def _pick_same_speaker_other(self, idx: int, spliced_idx: Optional[int] = None) -> Optional[int]:
+        key = speaker_key(self.items[idx])
+        if key is None:
             return None
+        pool = self.by_speaker[key]
+        if len(pool) <= (2 if spliced_idx is not None else 1):
+            return None
+        # The reference must not contain either half of the training target.
         for _ in range(5):
             cand = self.rng.choice(pool)
-            if cand != exclude_idx:
+            if cand != idx and cand != spliced_idx:
                 return cand
-        return None
+        return self.rng.choice([i for i in pool if i != idx and i != spliced_idx])
 
     def __getitem__(self, pos: int) -> Dict[str, torch.Tensor]:
         idx = self.index_map[pos]
         item = self.items[idx]
-        speaker = item["speaker"]
+        spliced_idx = None
         style = item.get("style", "normal")
         text = _mix_harakat(item["text"], item.get("text_harakat", ""), self.rng)
         latents = item["latents"]  # (T_p, 4, 64) float16
 
         # Optional same-speaker <p:200/500/900> pause splicing in latent space
         if self.pause_splice_prob > 0 and self.rng.random() < self.pause_splice_prob and "<p:" not in text:
-            other_idx = self._pick_same_speaker_other(speaker, idx)
+            other_idx = self._pick_same_speaker_other(idx)
             if other_idx is not None:
                 other = self.items[other_idx]
                 if other.get("lang", "fa") == item.get("lang", "fa"):
@@ -162,6 +229,7 @@ class CaramelLatentDataset(Dataset):
                         text = f"{text} {tag} {other_text}"
                         sil = self.silence_patch.repeat(n_sil, 1, 1)
                         latents = torch.cat([latents, sil, other["latents"]], dim=0)
+                        spliced_idx = other_idx
 
         # Build style-prefixed text tokens + AUDIO_START_ID
         style_desc = CARAMEL_STYLES.get(style, "")
@@ -171,7 +239,7 @@ class CaramelLatentDataset(Dataset):
         # Optional reference speaker audio prefix [103, ref_patches, 104] (loss_mask = 0)
         ref_patches = None
         if self.ref_audio_prob > 0 and self.rng.random() < self.ref_audio_prob:
-            ref_idx = self._pick_same_speaker_other(speaker, idx)
+            ref_idx = self._pick_same_speaker_other(idx, spliced_idx)
             if ref_idx is not None:
                 rp = self.items[ref_idx]["latents"]
                 if rp.shape[0] > self.max_ref_patches:

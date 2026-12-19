@@ -17,7 +17,7 @@ from kaggle_secrets import UserSecretsClient
 os.environ["HF_TOKEN"] = UserSecretsClient().get_secret("HF_TOKEN")
 
 # 1. Install deps + clone repo
-!pip -q install huggingface_hub safetensors tokenizers soundfile scipy pyarrow bitsandbytes
+!pip -q install huggingface_hub safetensors tokenizers==0.22.2 soundfile scipy pyarrow bitsandbytes
 !git clone https://github.com/xmannii/nimruz-tts.git /kaggle/working/nimruz-tts
 %cd /kaggle/working/nimruz-tts
 
@@ -35,45 +35,22 @@ os.environ["HF_TOKEN"] = UserSecretsClient().get_secret("HF_TOKEN")
     --push-to-hub xmanii/nimruz-caramel2-latents
 ```
 
-*(Optional: also run `data/generate_replay.py` locally on your M4 Mac for ~300–500 expressive 6-tone English Caramel-2 clips, extract them with `data.extract_latents --sources local`, and upload `shard_replay_*.pt` to `xmanii/nimruz-caramel2-latents` so ~10% of batches keep Caramel-2's 6 tones & code-switching sharp!)*
+## Full training on two T4s
 
----
+Import [Notebook 2](02_train_caramel2_fa.ipynb) into Kaggle. Set Internet on, enable the HF_TOKEN secret and select **GPU T4 x2**. Use **Save & Run All**. The notebook clones GitHub and downloads the pinned private dataset revision, including all 800 replay clips. No separate extraction or local patch is needed.
 
-## Notebook 2: Phase 2 (1,000-Step Pilot) & Phase 3 (Full 4,500-Step Run) on `2× T4`
+A fresh run should log 58,120 clips, 72,000 scheduled examples and 51,556 clips eligible for same-speaker pairing. The other 6,564 clips remain in the training set. They include 6,556 Nava clips with recording identifiers and eight Neyshekar clips without a second recording from that speaker.
 
-```python
-import os
-from kaggle_secrets import UserSecretsClient
-os.environ["HF_TOKEN"] = UserSecretsClient().get_secret("HF_TOKEN")
+| Source | Clips | Scheduled examples | Share |
+|---|---:|---:|---:|
+| Mana | 18,432 | 28,800 | 40% |
+| Neyshekar | 32,332 | 32,400 | 45% |
+| Nava YouTube | 6,556 | 7,200 | 10% |
+| English replay | 800 | 3,600 | 5% |
 
-!pip -q install huggingface_hub safetensors tokenizers soundfile scipy bitsandbytes
-!git clone https://github.com/xmannii/nimruz-tts.git /kaggle/working/nimruz-tts
-%cd /kaggle/working/nimruz-tts
+These are primary clip counts over 4,500 steps at effective batch size 16. Extra reference and pause audio changes the duration mix. Keep the dataset revision, seed, effective batch size and total step count fixed across sessions. The notebook picks the latest complete weights and JSON pair, then skips consumed schedule rows. Optimizer, scaler and augmentation RNG state restart.
 
-# 1. Download base Caramel-2 weights (2.39 GB) + compact latent shards (~1.2 GB) into /tmp
-!hf download naklecha/caramel-2 config.json tokenizer.json model.safetensors vocoder.safetensors voices.safetensors caramel.py LICENSE NOTICE --local-dir /tmp/caramel-2
-!hf download --repo-type dataset xmanii/nimruz-caramel2-latents --local-dir /tmp/latents_fa
-
-# 2. Launch 2x T4 DDP training (batch 1 x 2 GPUs x grad_accum 8 = eff_bs 16)
-#    Uses FP16 + FP32 trainable master weights + GradScaler + 8-bit AdamW + grad checkpointing (~7.5 GB VRAM/GPU)
-#    Auto-pushes ~445 MB checkpoints to HF Hub every 500 steps and exits cleanly at 11.0h.
-!torchrun --nproc_per_node=2 -m train.train_caramel \
-    --weights-dir /tmp/caramel-2 \
-    --data-dir /tmp/latents_fa \
-    --out-dir /kaggle/working/runs/pilot_v1 \
-    --precision fp16 \
-    --grad-checkpoint \
-    --use-8bit-adam \
-    --batch-size 1 \
-    --grad-accum 8 \
-    --max-steps 1000 \
-    --save-every 500 \
-    --max-hours 11.0 \
-    --push-to-hub xmanii/nimruz-caramel2-fa-ckpts
-```
-
-### Resuming Next Session (Steps 1000 → 4500)
-Download the latest checkpoint from `xmanii/nimruz-caramel2-fa-ckpts` and pass `--resume /tmp/ckpt_step_001000.safetensors --max-steps 4500`!
+[Notebook 3](03_quick_sanity_test.ipynb) is a separate pilot. It uses the current Hub snapshot and saves to a different checkpoint repo.
 
 ### Exporting & Listening Locally on Your M4 Mac
 ```bash

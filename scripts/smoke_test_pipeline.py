@@ -119,7 +119,7 @@ def main() -> None:
             "0.20",
         ]
     )
-    assert (latents_dir / "shard_00000.pt").exists()
+    assert (latents_dir / "shard_local_00000.pt").exists()
     assert (latents_dir / "silence_patch.pt").exists()
     assert (latents_dir / "manifest.jsonl").exists()
 
@@ -128,7 +128,7 @@ def main() -> None:
         data_dir=latents_dir,
         tokenizer_path=ROOT / "weights/caramel-2/tokenizer.json",
         ref_audio_prob=1.0,
-        pause_splice_prob=1.0,
+        pause_splice_prob=0.0,
         seed=7,
     )
     sample = ds[0]
@@ -136,7 +136,11 @@ def main() -> None:
     assert toks[0] == REF_AUDIO_START_ID, "Missing REF_AUDIO_START_ID at pos 0"
     assert REF_AUDIO_END_ID in toks, "Missing REF_AUDIO_END_ID"
     assert BOS_ID in toks and AUDIO_START_ID in toks, "Missing BOS/AUDIO_START"
-    assert any(pid in toks for pid in PAUSE_TOKENS.values()), "Pause splicing did not inject pause token"
+    # With just two clips, splicing consumes both and leaves no independent reference.
+    ds.pause_splice_prob = 1.0
+    spliced = ds[0]["text_tokens"].tolist()
+    assert any(pid in spliced for pid in PAUSE_TOKENS.values()), "Missing pause token"
+    assert REF_AUDIO_START_ID not in spliced, "Target audio leaked into the reference"
     # Ref prefix must have loss_mask == 0
     ref_end = toks.index(REF_AUDIO_END_ID)
     assert float(sample["loss_mask"][: ref_end + 1].sum().item()) == 0.0

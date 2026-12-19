@@ -1,10 +1,9 @@
 """Generate expressive English self-replay clips directly from stock Caramel-2 (Apache-2.0).
 
-Mixing ~10% Caramel-2 self-replay clips (covering all 6 tones, <p:200/500/900> pauses,
-hesitations, and laughs) into Persian fine-tuning prevents catastrophic forgetting of
-Caramel-2's delivery styles and preserves clean Persian-English code-switching.
+The full run reserves 5% of primary examples for English replay, covering all
+six tones, <p:200/500/900> pauses, hesitations and laughter.
 
-Runs natively on Apple Silicon MLX (macOS) or via PyTorch on CUDA (Kaggle/Vast).
+Runs natively on Apple Silicon MLX (macOS).
 Outputs WAVs + metadata.jsonl directly consumable by `data/extract_latents.py --sources local`.
 """
 
