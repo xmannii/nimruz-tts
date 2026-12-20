@@ -74,6 +74,28 @@ REPAIRS = {
     ("می‌شویم", "mishavim"): "miSavim", ("می‌شه", "mishe"): "miSe",
     ("خونه", "xAne"): "xune", ("خونه", "xAneye"): "xuneye",
     ("درباره", "darbAreyeye"): "darbAreye",
+    # R5 Iranian Persian lexical & morphological repairs
+    ("ششم", "SeSme"): "SeSome", ("ششم", "SeSm"): "SeSom",
+    ("سرش", "sereS"): "sareS",
+    ("سنتی", "sontiye"): "sonnatiye", ("سنتی", "sonti"): "sonnati",
+    ("آفت‌ها", "AfthA"): "AfathA",
+    ("صدام", "sadAm"): "sedAm",
+    ("دسامبر", "desAmbore"): "desAmbre", ("دسامبر", "desAmbor"): "desAmbr",
+    ("هی", "heyye"): "hey",
+    ("وای", "vAye"): "vAy",
+}
+
+
+_DAH_AFTER = {
+    "دقیقه", "ثانیه", "ساعت", "درصد", "هزار", "میلیون", "میلیارد",
+    "تومان", "ریال", "دلار", "یورو", "نفر", "روز", "ماه", "سال",
+    "درجه", "کیلومتر", "متر", "سانتی‌متر", "کیلو", "کیلوگرم", "گرم",
+    "برابر", "تای", "تا", "عدد", "بار", "مرتبه", "صفحه", "فصل", "طبقه", "و",
+}
+_HES_AFTER = {
+    "می‌کنم", "میکنم", "می‌کنی", "میکنی", "می‌کنه", "میکنه",
+    "می‌کنیم", "میکنیم", "می‌کنند", "میکنند", "کردم", "کردی", "کرد",
+    "دارم", "داری", "داره", "خوبی", "بدی", "عجیبی", "قشنگی",
 }
 
 
@@ -81,6 +103,10 @@ def contextual(words, i, phone):
     w = words[i]
     after = words[i+1] if i + 1 < len(words) else ""
     before = words[i-1] if i else ""
+    # Systematic double-Ezafe collapse: Negara occasionally emits trailing `-yeye`
+    # on words ending in vowel + optional ی/ٔ (e.g. گرمایِ -> garmAyeye, درباره -> darbAreyeye).
+    if phone.endswith("yeye") and len(phone) > 5 and w.rstrip("ِٔ").endswith(("ا", "ه", "و", "ی")):
+        phone = phone[:-2]
     if w.endswith("ِ") and w[:-1] in VOCALIZED:
         base = VOCALIZED[w[:-1]]
         return base + ("ye" if base[-1] in "eAiu" else "e")
@@ -90,6 +116,17 @@ def contextual(words, i, phone):
             if phone.endswith("e") and not base.endswith("e"):
                 return base + "e"
         return base
+    if w == "ده" and phone == "deh" and (after in _DAH_AFTER or before in {"ساعت", "شماره", "عدد", "صفحه", "طبقه", "فصل", "و"}):
+        return "dah"
+    if w == "حس" and phone == "has" and after in _HES_AFTER:
+        return "hes"
+    if w in {"دور", "دورِ"}:
+        if after == "هم" and phone in {"dure", "dore", "doreye"}:
+            return "dowre"
+        if w == "دورِ" and phone in {"dore", "doreye", "dure"}:
+            return "dowre"
+    if w == "دکمه" and phone == "dokme" and after and after not in {"را", "رو", "و", "به", "از", "در", "است", "بود"}:
+        return "dokmeye"
     if w == "بهت" and phone == "boht":
         if after in {"نشون", "سود", "گفتم", "می‌گم", "میگم", "زنگ", "قول", "بگم", "کمک", "بدم", "بده", "دادم"}:
             return "behet"
@@ -162,4 +199,18 @@ def finish_clause(words, phones):
             if tokens[i:i+2] == ["jiday", "pi"]:
                 tokens[i:i+2] = ["ji", "di", "pi"]
                 break
+    # Collapse colloquial `...ه‌ست` contractions split by Negara into `<base> set`
+    # (e.g. فوق‌العاده‌ست -> "foqolAde set" -> "foqolAdest").
+    if any(w.endswith("ه‌ست") for w in words) and "set" in tokens and len(tokens) > len(words):
+        collapsed: list[str] = []
+        i = 0
+        while i < len(tokens):
+            if i + 1 < len(tokens) and tokens[i + 1] == "set" and tokens[i].endswith("e"):
+                collapsed.append(tokens[i] + "st")
+                i += 2
+            else:
+                collapsed.append(tokens[i])
+                i += 1
+        if len(collapsed) >= len(words):
+            tokens = collapsed
     return " ".join(tokens)

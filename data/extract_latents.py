@@ -55,7 +55,7 @@ def resample_16k(wav: np.ndarray, sr: int) -> np.ndarray:
     return wav
 
 
-def trim_silence(wav: np.ndarray, sr: int = 16000, top_db: float = 35.0, margin_ms: float = 120.0) -> np.ndarray:
+def trim_silence(wav: np.ndarray, sr: int = 16000, top_db: float = 35.0, margin_ms: float = 160.0) -> np.ndarray:
     """Trim leading/trailing silence while keeping a natural breath margin."""
     if len(wav) < int(0.4 * sr):
         return wav
@@ -113,6 +113,15 @@ def acoustic_metrics(wav_16k: np.ndarray, sr: int = 16000) -> Dict[str, float]:
         "f0_med": float(np.median(good_f0)),
         "f0_iqr": float(np.percentile(good_f0, 75) - np.percentile(good_f0, 25)) if len(good_f0) > 4 else 0.0,
     }
+
+
+def classify_speed(cps: float) -> str:
+    """Bucket speaking rate (non-space chars/sec) for Pashmak-2.5 speed-conditioned training."""
+    if cps < 10.5:
+        return "slow"
+    if cps > 15.5:
+        return "fast"
+    return "normal"
 
 
 def infer_persian_style(text: str, metrics: Dict[str, float], dur: float) -> str:
@@ -471,6 +480,8 @@ def main() -> None:
                     "dur": item["dur"],
                     "n_patches": int(item["latents"].shape[0]),
                     "hnr": item["hnr"],
+                    "cps": item.get("cps", 0.0),
+                    "speed": item.get("speed", "normal"),
                 }
                 meta.update(item.get("provenance", {}))
                 mf.write(json.dumps(meta, ensure_ascii=False) + "\n")
@@ -596,6 +607,8 @@ def main() -> None:
                         "text_harakat": raw_item.get("text_harakat", ""),
                         "dur": round(dur, 3),
                         "hnr": round(metrics["hnr"], 4),
+                        "cps": round(cps, 2),
+                        "speed": classify_speed(cps),
                         "provenance": {k: raw_item[k] for k in ("recording_id", "start_sec", "end_sec") if k in raw_item},
                         "latents": patches,
                     }

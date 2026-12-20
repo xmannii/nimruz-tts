@@ -191,6 +191,7 @@ class CaramelLatentDataset(Dataset):
         phoneme_map_path: Optional[str | Path] = None,
         validation_per_source: int = 0,
         coverage: bool = False,
+        min_hnr: float = 0.0,
     ):
         if text_mode not in ("persian", "phoneme"):
             raise ValueError(f"Unsupported text_mode={text_mode!r}; expected 'persian' or 'phoneme'.")
@@ -249,6 +250,9 @@ class CaramelLatentDataset(Dataset):
                     if row.get("lang") == "en" or hashes[row["id"]] != fingerprint(row["text"].strip()):
                         raise ValueError(f"Invalid exclusion for {row['id']}")
                     continue
+                if min_hnr > 0.0 and row.get("source") != "caramel2_replay" and row.get("lang", "fa") != "en":
+                    if float(row.get("hnr", 1.0)) < min_hnr:
+                        continue
                 idx = len(self.items)
                 self.items.append(row)
                 key = speaker_key(row)
@@ -283,8 +287,12 @@ class CaramelLatentDataset(Dataset):
                     self.by_speaker[key].append(idx)
             counts = Counter(r["source"] for r in self.items)
 
-        self.full_mix = source_weights is None and counts.keys() == PASHMAK_MIX.keys()
-        if require_full_mix and (not self.full_mix or counts["caramel2_replay"] < 800):
+        has_core_sources = PASHMAK_MIX.keys() <= counts.keys()
+        if coverage and source_weights is None and "caramel2_replay" in counts and len(counts) >= 2:
+            self.full_mix = True
+        else:
+            self.full_mix = source_weights is None and counts.keys() == PASHMAK_MIX.keys()
+        if require_full_mix and (not has_core_sources or counts["caramel2_replay"] < 800):
             raise ValueError(f"Incomplete or unexpected full training dataset: {dict(counts)}")
         if self.full_mix:
             # Each rank gets the same plan. Only augmentation uses the rank-specific seed.

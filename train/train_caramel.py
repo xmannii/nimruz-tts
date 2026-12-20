@@ -139,6 +139,18 @@ def main() -> None:
     parser.add_argument("--log-every", type=int, default=10)
     parser.add_argument("--save-every", type=int, default=500)
     parser.add_argument("--resume", type=Path, default=None, help="Path to ckpt_step_XXXXX.safetensors")
+    parser.add_argument(
+        "--init-from",
+        type=Path,
+        default=None,
+        help="Warm-start trainable weights from a prior checkpoint at step 0 with a fresh LR schedule",
+    )
+    parser.add_argument(
+        "--min-hnr",
+        type=float,
+        default=0.0,
+        help="Optional minimum HNR filter for Persian clips (e.g. 0.65 for Stage-2B Studio Polish Cooldown)",
+    )
     parser.add_argument("--push-to-hub", type=str, default="", help="Private HF model repo for checkpoint backup")
     parser.add_argument("--max-hours", type=float, default=11.0, help="Graceful stop before Kaggle 12h timeout")
     parser.add_argument("--seed", type=int, default=42)
@@ -153,6 +165,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.health_steps < 0 or args.health_steps > args.max_steps:
         parser.error("health-steps must be between 0 and max-steps")
+    if args.resume is not None and args.init_from is not None:
+        parser.error("Cannot pass both --resume and --init-from")
 
     rank, local_rank, world_size, device = setup_distributed()
     is_main = rank == 0
@@ -190,7 +204,13 @@ def main() -> None:
 
     start_step = 0
     best_step, best_loss = None, None
-    if args.resume is not None:
+    if args.init_from is not None:
+        loaded = load_trainable_state_dict(model, load_file(str(args.init_from)))
+        if loaded == 0:
+            raise ValueError(f"Loaded 0 matching trainable tensors from --init-from {args.init_from}")
+        if is_main:
+            print(f"Warm-started {loaded} trainable tensors from {args.init_from} (fresh step=0 schedule)", flush=True)
+    elif args.resume is not None:
         if args.run_id:
             meta = json.loads(args.resume.with_suffix(".json").read_text())
             best_step, best_loss = meta.get("best_step"), meta.get("best_validation_loss")
@@ -243,6 +263,7 @@ def main() -> None:
         text_mode=args.text_mode,
         phoneme_map_path=args.phoneme_map,
         validation_per_source=args.validation_per_source, coverage=args.coverage,
+        min_hnr=args.min_hnr,
     )
     sampler = None
     if world_size > 1:
