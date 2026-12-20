@@ -61,8 +61,13 @@ _LATIN_SPAN = rf"{_LATIN_WORD}(?:\s+{_LATIN_WORD})*"
 _PROTECTED = re.compile(rf"({_PAUSE_ALT}|{_LATIN_SPAN})")
 
 
+_HTML_TAG_RE = re.compile(r"&lt;/?[A-Za-z]{1,8}(?:\s[^&]*)?&gt;|</?(?:b|i|u|em|strong|font|span|br)(?:\s[^>]*)?>", re.IGNORECASE)
+_HTML_ENT_RE = re.compile(r"&(?:nbsp|amp|quot|#39|apos);")
+
+
 def normalize_mixed_text(text: str) -> str:
     """Normalize only the gaps between intact Latin spans and pause tags."""
+    text = _HTML_ENT_RE.sub(" ", _HTML_TAG_RE.sub(" ", text))
     chunks = (part if i % 2 else join_verbs(normalize_for_tts(part))
               for i, part in enumerate(_PROTECTED.split(text)))
     return " ".join(filter(None, chunks))

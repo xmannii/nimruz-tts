@@ -70,14 +70,15 @@ def fingerprint(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:24]
 
 
-def check_label(text: str, phones: str) -> bool:
+def check_label(text: str, phones: str, phonemize_latin: bool = False) -> bool:
     """Flag severe mismatches for manual review before publishing labels."""
     if not phones.strip() or has_persian(phones):
         return False
     src = surface_words(normalize_mixed_text(text))
     n = len(src)
     m = len(phones.split())
-    return m <= n + max(1, n // 8) and m >= n - src.count("ی") - max(1, n // 5)
+    latin_bonus = 3 * sum(1 for w in src if any("a" <= c.lower() <= "z" for c in w)) if phonemize_latin else 0
+    return m <= n + max(1, n // 8) + latin_bonus and m >= n - src.count("ی") - max(1, n // 5)
 
 
 def main() -> None:
@@ -157,7 +158,11 @@ def main() -> None:
                     flush=True,
                 )
 
-    flagged = [(cid, txt, existing[cid]) for cid, txt in rows if not check_label(txt, existing[cid])]
+    flagged = [
+        (cid, txt, existing[cid])
+        for cid, txt in rows
+        if not check_label(txt, existing[cid], phonemize_latin=args.phonemize_latin)
+    ]
     if flagged:
         review = out_path.with_suffix(".review.tsv")
         with review.open("w", encoding="utf-8") as f:
