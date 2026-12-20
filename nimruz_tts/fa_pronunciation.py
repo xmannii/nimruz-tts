@@ -43,6 +43,7 @@ VOCALIZED = {
     "مَرد": "mard", "مُرد": "mord", "عَلَم": "alam", "عِلم": "elm",
     "سِفر": "sefr", "صِفر": "sefr", "سَفَر": "safar", "کِتاب": "ketAb",
     "بُرد": "bord", "بَرد": "bard", "شِکَر": "Sekar", "شُکر": "Sokr",
+    "اَت": "at",
 }
 # Exact repairs only. Do not globally remove final e (often an Ezafe).
 REPAIRS = {
@@ -103,6 +104,21 @@ REPAIRS = {
     ("رستوران", "restorAn"): "resturAn", ("دانلود", "dAnlud"): "dAnlod",
     ("خودش", "xodaS"): "xodeS",
     ("همهی", "hamhi"): "hameye", ("همهی", "hamei"): "hameye",
+    # R7 stress-audit lexical & morphological repairs
+    ("تحت", "tahteye"): "tahte",
+    ("فاین‌تیون", "fAyntion"): "fAyntiyun", ("فاینتیون", "fAyntion"): "fAyntiyun",
+    ("هیئت‌مدیره", "heyatmodireye"): "heyate modireye",
+    ("هیئت‌مدیره", "heyatmodire"): "heyate modire",
+    ("هیات‌مدیره", "heyatmodireye"): "heyate modireye",
+    ("هیات‌مدیره", "heyatmodire"): "heyate modire",
+    ("رؤوس", "rouse"): "ro use", ("رؤوس", "rous"): "ro us",
+    ("رئوس", "rouse"): "ro use", ("رئوس", "rous"): "ro us",
+    ("گوشه‌ی", "gusheye"): "guSeye", ("گوشهٔ", "gusheye"): "guSeye",
+    ("سنت", "cent"): "sent", ("سنت", "sont"): "sent",
+    ("مگابیت", "megAbiyyat"): "megAbit", ("مگابیت", "megAbiyat"): "megAbit",
+    ("گیگابیت", "gigAbiyyat"): "gigAbit", ("گیگابیت", "gigAbiyat"): "gigAbit",
+    ("کیلوبیت", "kilobiyyat"): "kilobit", ("کیلوبیت", "kilobiyat"): "kilobit",
+    ("گیگابایت", "gigabAyt"): "gigAbAyt", ("مگابایت", "megabAyt"): "megAbAyt",
 }
 
 
@@ -117,6 +133,17 @@ _HES_AFTER = {
     "می‌کنیم", "میکنیم", "می‌کنند", "میکنند", "کردم", "کردی", "کرد",
     "دارم", "داری", "داره", "خوبی", "بدی", "عجیبی", "قشنگی",
 }
+_DORE_AFTER = {
+    "هم", "اتاق", "میز", "شهر", "خانه", "خونه", "ساختمان", "زمین", "میدان",
+    "باغ", "پارک", "حیاط", "کمرش", "کمرم", "گردنش", "گردنم", "سرش", "سرم",
+    "ماشین", "آتش", "آتیش", "درخت", "حوض", "استخر", "دریاچه", "دنیا", "جهان",
+}
+_ALAM_AFTER = {
+    "عزاداری", "محرم", "تکیه", "هیات", "هیئت", "دسته", "حسین", "سیاه", "میدان",
+}
+_SIR_UNIT_BEFORE = {
+    "یک", "یه", "دو", "سه", "چهار", "پنج", "شش", "هفت", "هشت", "نه", "ده", "نیم", "چند",
+}
 
 
 def contextual(words, i, phone):
@@ -127,6 +154,9 @@ def contextual(words, i, phone):
     # on words ending in vowel + optional ی/ٔ (e.g. گرمایِ -> garmAyeye, درباره -> darbAreyeye).
     if phone.endswith("yeye") and len(phone) > 5 and w.rstrip("ِٔ").endswith(("ا", "ه", "و", "ی")):
         phone = phone[:-2]
+    # Indefinite `-ه‌ای` ending (قورباغه‌ای -> qurbAqeyi, not collapsed qurbAqei)
+    if w.endswith("ه‌ای") and phone.endswith("ei") and len(phone) > 3:
+        phone = phone[:-2] + "eyi"
     if w.endswith("ِ") and w[:-1] in VOCALIZED:
         base = VOCALIZED[w[:-1]]
         return base + ("ye" if base[-1] in "eAiu" else "e")
@@ -136,15 +166,27 @@ def contextual(words, i, phone):
             if phone.endswith("e") and not base.endswith("e"):
                 return base + "e"
         return base
-    if w == "ده" and phone == "deh" and (after in _DAH_AFTER or before in {"ساعت", "شماره", "عدد", "صفحه", "طبقه", "فصل", "و"}):
+    if w == "ده" and phone == "deh" and (
+        after in _DAH_AFTER or before in {"ساعت", "شماره", "عدد", "صفحه", "طبقه", "فصل", "و", "مساوی"}
+    ):
         return "dah"
     if w == "حس" and phone == "has" and after in _HES_AFTER:
         return "hes"
     if w in {"دور", "دورِ"}:
-        if after == "هم" and phone in {"dure", "doreye"}:
+        if after in _DORE_AFTER and phone in {"dure", "dur", "doreye"}:
             return "dore"
         if w == "دورِ" and phone in {"doreye", "dure"}:
             return "dore"
+    if w == "سیر" and before in _SIR_UNIT_BEFORE and phone in {"seyr", "seyre"}:
+        return "sire" if phone == "seyre" else "sir"
+    if w == "داداش" and i == 0 and phone == "dAdASe" and after == "من":
+        after2 = words[i + 2] if i + 2 < len(words) else ""
+        if after2 in {"بهت", "که", "خودم", "دارم", "می‌گم", "میگم", "برات", "تورو", "واقعاً", "اصلاً"}:
+            return "dAdAS"
+    if w == "دی" and phone == "di" and (
+        after in {"ماه", "هزار"} or before.endswith(("م", "اول"))
+    ):
+        return "dey"
     if w == "دکمه" and phone == "dokme" and after and after not in {"را", "رو", "و", "به", "از", "در", "است", "بود"}:
         return "dokmeye"
     if w == "بهت" and phone == "boht":
@@ -162,8 +204,8 @@ def contextual(words, i, phone):
         return "noh"
     if w == "نه" and after in {"درصد", "هزار", "میلیون", "میلیارد", "ممیز", "تومان", "ریال"}:
         return "noh"
-    if w == "علم" and i >= 2 and words[i-2:i] == ["پرچم", "و"]:
-        return "alam"
+    if w == "علم" and ((i >= 2 and words[i-2:i] == ["پرچم", "و"]) or after in _ALAM_AFTER):
+        return "alame" if after in _ALAM_AFTER else "alam"
     if w == "کره" and after in {"زمین", "شمالی", "جنوبی", "مریخ", "ماه"}:
         return "koreye"
     if w == "کره" and after in {"بادام", "بادام‌زمینی", "حیوانی", "گیاهی", "محلی", "تازه"}:

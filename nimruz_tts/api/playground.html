@@ -1,0 +1,784 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pashmak TTS — API Playground</title>
+  <style>
+    :root {
+      --bg: #fafaf8;
+      --surface: #ffffff;
+      --border: #e5e5e0;
+      --ink: #18181b;
+      --muted: #6b7280;
+      --accent: #e05a47;
+      --accent-hover: #c94836;
+      --ok: #15803d;
+      --ok-bg: #ecfdf3;
+      --err: #b91c1c;
+      --err-bg: #fef2f2;
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --fa: "IRANYekanXVF", "Vazirmatn", "Segoe UI", Tahoma, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      line-height: 1.5;
+      padding: 24px 16px 48px;
+    }
+
+    .wrap {
+      max-width: 820px;
+      margin: 0 auto;
+      display: grid;
+      gap: 16px;
+    }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #d1d5db;
+      display: inline-block;
+    }
+    .dot.ok { background: var(--ok); }
+    .dot.err { background: var(--err); }
+
+    .status-pill {
+      font-size: 12px;
+      font-family: var(--mono);
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+    }
+    .status-pill.ok { color: var(--ok); background: var(--ok-bg); border-color: #bbf7d0; }
+    .status-pill.err { color: var(--err); background: var(--err-bg); border-color: #fecaca; }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      display: grid;
+      gap: 14px;
+    }
+
+    .row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 10px;
+    }
+    .row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr auto;
+      gap: 10px;
+      align-items: end;
+    }
+    @media (max-width: 640px) {
+      .row-2 { grid-template-columns: 1fr; }
+    }
+
+    label {
+      display: grid;
+      gap: 5px;
+      font-size: 12px;
+      font-weight: 550;
+      color: var(--muted);
+    }
+
+    input, select, textarea {
+      font: inherit;
+      font-size: 14px;
+      color: var(--ink);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      outline: none;
+    }
+    input:focus, select:focus, textarea:focus {
+      border-color: var(--accent);
+      background: #fff;
+    }
+
+    textarea {
+      width: 100%;
+      min-height: 112px;
+      resize: vertical;
+      font-family: var(--fa);
+      font-size: 16px;
+      line-height: 1.8;
+      padding: 12px;
+    }
+
+    .toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .chip {
+      font-size: 12px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .chip:hover { border-color: var(--accent); color: var(--accent); }
+    .chip.tag { font-family: var(--mono); font-size: 11px; }
+
+    .actions {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    button.primary {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 9px;
+      padding: 10px 18px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    button.primary:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    button.secondary {
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 14px;
+      font-size: 13px;
+      font-weight: 550;
+      cursor: pointer;
+    }
+    button.secondary:hover:not(:disabled) { border-color: #bdbdb6; }
+    button.secondary:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .seg {
+      display: inline-flex;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 3px;
+    }
+    .seg button {
+      border: none;
+      background: transparent;
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 550;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .seg button.active {
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+    }
+
+    details summary {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+    details .row { margin-top: 10px; }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      gap: 8px;
+    }
+    .metric {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .metric .k { font-size: 11px; color: var(--muted); }
+    .metric .v { font-family: var(--mono); font-size: 14px; font-weight: 650; margin-top: 2px; }
+
+    .phonemes {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      word-break: break-word;
+      display: none;
+    }
+    .phonemes.show { display: block; }
+
+    .error-box {
+      background: var(--err-bg);
+      color: var(--err);
+      border: 1px solid #fecaca;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 13px;
+      display: none;
+    }
+    .error-box.show { display: block; }
+
+    audio { width: 100%; height: 40px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1><span id="dot" class="dot"></span> Pashmak TTS Playground</h1>
+      <div id="healthPill" class="status-pill">connecting…</div>
+    </header>
+
+    <!-- Server Connection -->
+    <section class="card">
+      <div class="row-2">
+        <label>
+          Server URL
+          <input id="baseUrl" type="text" placeholder="http://localhost:8000" />
+        </label>
+        <label>
+          Bearer API Key (optional)
+          <input id="apiKey" type="password" placeholder="Leave blank if auth disabled" />
+        </label>
+        <button id="refreshBtn" class="secondary" type="button">Reconnect</button>
+      </div>
+    </section>
+
+    <!-- Prompt & Controls -->
+    <section class="card">
+      <div class="toolbar">
+        <div class="chips" id="presets"></div>
+        <div class="chips">
+          <button class="chip tag" type="button" data-pause="<p:200>">+ &lt;p:200&gt;</button>
+          <button class="chip tag" type="button" data-pause="<p:500>">+ &lt;p:500&gt;</button>
+          <button class="chip tag" type="button" data-pause="<p:900>">+ &lt;p:900&gt;</button>
+        </div>
+      </div>
+
+      <textarea id="textInput" dir="rtl" placeholder="متن فارسی یا ترکیبی را اینجا بنویسید (تا ۵۰٬۰۰۰ کاراکتر پشتیبانی می‌شود)...">سلام! خوبی؟ امروز هوا خیلی خوبه، بیا بریم یه قهوه بخوریم.</textarea>
+      <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; color:var(--muted); margin-top:-6px;">
+        <span id="charCount">0 chars · ~1 chunk</span>
+        <span>Long texts auto-split at paragraphs &amp; sentences (up to 50,000 chars)</span>
+      </div>
+
+      <div class="row">
+        <label>
+          Voice
+          <select id="voiceSelect"></select>
+        </label>
+        <label>
+          Tone
+          <select id="toneSelect">
+            <option value="normal">normal</option>
+            <option value="thinking">thinking</option>
+            <option value="happy">happy</option>
+            <option value="excited">excited</option>
+            <option value="serious">serious</option>
+            <option value="shout">shout</option>
+          </select>
+        </label>
+        <label>
+          Format (HTTP)
+          <select id="formatSelect">
+            <option value="wav">wav (48 kHz PCM16)</option>
+            <option value="mp3">mp3</option>
+            <option value="opus">opus (ogg)</option>
+            <option value="flac">flac</option>
+            <option value="pcm">pcm (raw s16le)</option>
+          </select>
+        </label>
+        <label>
+          Sample Rate
+          <select id="srSelect">
+            <option value="48000" selected>48000 Hz (native)</option>
+            <option value="24000">24000 Hz</option>
+            <option value="16000">16000 Hz</option>
+          </select>
+        </label>
+      </div>
+
+      <details>
+        <summary>Advanced parameters</summary>
+        <div class="row">
+          <label>
+            Flow Steps
+            <input id="stepsInput" type="number" min="2" max="32" value="12" />
+          </label>
+          <label>
+            Best-of (HTTP)
+            <input id="bestOfInput" type="number" min="1" max="4" value="2" />
+          </label>
+          <label>
+            Seed
+            <input id="seedInput" type="number" min="0" value="42" />
+          </label>
+          <label>
+            Text Mode
+            <select id="textModeSelect">
+              <option value="phoneme" selected>phoneme (G2P-v3)</option>
+              <option value="persian">persian (raw)</option>
+            </select>
+          </label>
+        </div>
+      </details>
+
+      <div class="actions">
+        <div class="seg" role="tablist">
+          <button id="modeWs" class="active" type="button">WebSocket Stream</button>
+          <button id="modeHttp" type="button">HTTP /v1/audio/speech</button>
+        </div>
+        <button id="speakBtn" class="primary" type="button">Speak</button>
+        <button id="stopBtn" class="secondary" type="button" disabled>Stop</button>
+        <a id="downloadLink" style="display:none; font-size:13px; color:var(--accent); text-decoration:none; font-weight:600;" download="pashmak.wav">Download WAV</a>
+      </div>
+
+      <div id="errorBox" class="error-box"></div>
+    </section>
+
+    <!-- Playback & Telemetry -->
+    <section class="card">
+      <audio id="audioPlayer" controls></audio>
+      <div class="metrics">
+        <div class="metric"><div class="k">TTFA</div><div class="v" id="mTtfa">—</div></div>
+        <div class="metric"><div class="k">Total Time</div><div class="v" id="mTotal">—</div></div>
+        <div class="metric"><div class="k">Duration</div><div class="v" id="mDur">—</div></div>
+        <div class="metric"><div class="k">RTF / Chunks</div><div class="v" id="mExtra">—</div></div>
+      </div>
+      <div id="phonemesBox" class="phonemes"></div>
+    </section>
+  </div>
+
+  <script>
+    const PRESETS = [
+      ["Greeting", "normal", "سلام! خوبی؟ امروز هوا خیلی خوبه، بیا بریم یه قهوه بخوریم."],
+      ["News", "normal", "پژوهشگران دانشگاه تهران موفق به طراحی سامانه هوشمندی برای پردازش گفتار فارسی شدند."],
+      ["Numbers", "normal", "جلسه ما در تاریخ ۱۴۰۵/۰۹/۲۶ ساعت ۱۵:۳۰ برگزار می‌شود و مبلغ آن ۱,۸۵۰,۰۰۰ تومان است."],
+      ["Pause", "thinking", "یه ثانیه صبر کن، <p:500> الان یادم اومد! کلیدها رو روی میز آشپزخونه جا گذاشتم."],
+      ["Happy", "happy", "چه خبر فوق‌العاده‌ای! واقعاً از ته دل برات خوشحالم!"],
+      ["FA-EN", "normal", "مدل Pashmak-2 روی مک‌بوک در 0.2 ثانیه اولین بخش صدا را پخش می‌کند."],
+      ["Long Story", "normal", "صبح زود وقتی آفتاب هنوز کامل پشت برج‌های تهران بالا نیامده بود، خیابان ولیعصر آرام‌ترین ساعت روزش را تجربه می‌کرد. بوی نان تازه از نانوایی سر کوچه در هوا پیچیده بود و برگ‌های چنار با نسیم خنک پاییزی به آرامی تکان می‌خوردند.\n\nسارا قهوه‌اش را برداشت و کنار پنجره ایستاد. چند ماه بود که روی سامانه جدید تبدیل متن به گفتار فارسی کار می‌کردند و بالاخره امروز قرار بود اولین نسخه عمومی را برای هزاران کاربر منتشر کنند. هرچند مسیر آسانی نبود، اما نتیجه نهایی آن‌قدر طبیعی و روان شده بود که هیچ‌کس باورش نمی‌شد این صدا کاملاً توسط هوش مصنوعی تولید شده است.\n\nتلفنش زنگ خورد و پیام تیم فنی روی صفحه ظاهر شد: همه سرورها سبز هستند، زمان پاسخ‌گویی زیر ۳۰۰ میلی‌ثانیه است و می‌توانیم تا ساعت ۱۰ صبح نسخه رسمی را رونمایی کنیم. سارا لبخندی زد، نفس عمیقی کشید و لپ‌تاپش را باز کرد."],
+    ];
+
+    const $ = (id) => document.getElementById(id);
+    let mode = "ws";
+    let activeWs = null;
+    let activeAbort = null;
+    let audioCtx = null;
+    let nextPlayTime = 0;
+    let activeSources = [];
+    let currentBlobUrl = null;
+
+    // Default URL: current origin if served over http(s), else localhost:8000
+    $("baseUrl").value = location.protocol.startsWith("http") ? location.origin : "http://localhost:8000";
+
+    function updateCharCount() {
+      const text = $("textInput").value.trim();
+      const chars = text.length;
+      const estChunks = chars === 0 ? 0 : Math.max(1, Math.ceil(chars / 220));
+      $("charCount").textContent = `${chars.toLocaleString()} chars · ~${estChunks} text ${estChunks === 1 ? "chunk" : "chunks"}`;
+    }
+    $("textInput").addEventListener("input", updateCharCount);
+
+    // Build preset chips
+    const presetsEl = $("presets");
+    for (const [label, tone, text] of PRESETS) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip";
+      btn.textContent = label;
+      btn.onclick = () => {
+        $("textInput").value = text;
+        $("toneSelect").value = tone;
+        updateCharCount();
+      };
+      presetsEl.appendChild(btn);
+    }
+    updateCharCount();
+
+    // Pause tag buttons
+    document.querySelectorAll("[data-pause]").forEach((btn) => {
+      btn.onclick = () => {
+        const ta = $("textInput");
+        const tag = " " + btn.dataset.pause + " ";
+        const s = ta.selectionStart ?? ta.value.length;
+        const e = ta.selectionEnd ?? ta.value.length;
+        ta.value = ta.value.slice(0, s) + tag + ta.value.slice(e);
+        ta.focus();
+        ta.setSelectionRange(s + tag.length, s + tag.length);
+      };
+    });
+
+    $("modeWs").onclick = () => {
+      mode = "ws";
+      $("modeWs").classList.add("active");
+      $("modeHttp").classList.remove("active");
+      $("stepsInput").value = "8";
+    };
+    $("modeHttp").onclick = () => {
+      mode = "http";
+      $("modeHttp").classList.add("active");
+      $("modeWs").classList.remove("active");
+      $("stepsInput").value = "16";
+    };
+
+    function baseUrl() {
+      return $("baseUrl").value.trim().replace(/\/+$/, "");
+    }
+
+    function authHeaders() {
+      const key = $("apiKey").value.trim();
+      return key ? { Authorization: `Bearer ${key}` } : {};
+    }
+
+    function showError(msg) {
+      const box = $("errorBox");
+      if (!msg) {
+        box.classList.remove("show");
+        box.textContent = "";
+      } else {
+        box.textContent = msg;
+        box.classList.add("show");
+      }
+    }
+
+    function setBusy(busy) {
+      $("speakBtn").disabled = busy;
+      $("stopBtn").disabled = !busy;
+    }
+
+    function setMetrics({ ttfa = "—", total = "—", dur = "—", extra = "—" }) {
+      $("mTtfa").textContent = ttfa;
+      $("mTotal").textContent = total;
+      $("mDur").textContent = dur;
+      $("mExtra").textContent = extra;
+    }
+
+    function setPhonemes(text) {
+      const box = $("phonemesBox");
+      if (!text) {
+        box.classList.remove("show");
+        box.textContent = "";
+      } else {
+        box.textContent = "G2P: " + text;
+        box.classList.add("show");
+      }
+    }
+
+    function setAudioBlob(blob, filename = "pashmak.wav") {
+      if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
+      currentBlobUrl = URL.createObjectURL(blob);
+      $("audioPlayer").src = currentBlobUrl;
+      const dl = $("downloadLink");
+      dl.href = currentBlobUrl;
+      dl.download = filename;
+      dl.style.display = "inline";
+    }
+
+    function pcm16ChunksToWavBlob(chunks, sampleRate) {
+      let totalBytes = 0;
+      for (const c of chunks) totalBytes += c.byteLength;
+      const buf = new ArrayBuffer(44 + totalBytes);
+      const view = new DataView(buf);
+      const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+      writeStr(0, "RIFF");
+      view.setUint32(4, 36 + totalBytes, true);
+      writeStr(8, "WAVE");
+      writeStr(12, "fmt ");
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, "data");
+      view.setUint32(40, totalBytes, true);
+      const out = new Uint8Array(buf, 44);
+      let offset = 0;
+      for (const c of chunks) {
+        out.set(new Uint8Array(c), offset);
+        offset += c.byteLength;
+      }
+      return new Blob([buf], { type: "audio/wav" });
+    }
+
+    function stopPlayback() {
+      if (activeWs) {
+        try { activeWs.close(); } catch {}
+        activeWs = null;
+      }
+      if (activeAbort) {
+        activeAbort.abort();
+        activeAbort = null;
+      }
+      for (const src of activeSources) {
+        try { src.stop(); } catch {}
+      }
+      activeSources = [];
+      $("audioPlayer").pause();
+      setBusy(false);
+    }
+
+    async function checkHealth() {
+      showError("");
+      try {
+        const res = await fetch(`${baseUrl()}/health`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const h = await res.json();
+        $("dot").className = "dot " + (h.ready ? "ok" : "");
+        $("healthPill").className = "status-pill " + (h.ready ? "ok" : "");
+        $("healthPill").textContent = `${h.model} · ${h.backend} (${h.device}) · g2p:${h.g2p_loaded ? "on" : "off"}`;
+
+        const vr = await fetch(`${baseUrl()}/v1/voices`, { headers: authHeaders() });
+        if (vr.ok) {
+          const vdata = await vr.json();
+          const sel = $("voiceSelect");
+          const prev = sel.value;
+          sel.innerHTML = "";
+          const items = vdata.data || [];
+          const hasTags = items.some((v) => (v.tags || []).includes("R") || (v.tags || []).includes("G"));
+          const addOpt = (parent, v) => {
+            const opt = document.createElement("option");
+            opt.value = v.id;
+            const gender = v.gender ? ` · ${v.gender}` : "";
+            const baseLabel = v.name && v.name !== v.id ? `${v.name} (${v.id})` : v.id;
+            opt.textContent = `${baseLabel}${gender}`;
+            parent.appendChild(opt);
+          };
+          if (hasTags) {
+            const groups = [
+              { label: "Recordings [R]", list: items.filter((v) => (v.tags || []).includes("R")) },
+              { label: "Studio Cast [G]", list: items.filter((v) => (v.tags || []).includes("G")) },
+              { label: "Other Voices", list: items.filter((v) => !(v.tags || []).includes("R") && !(v.tags || []).includes("G")) },
+            ];
+            for (const g of groups) {
+              if (!g.list.length) continue;
+              const og = document.createElement("optgroup");
+              og.label = g.label;
+              for (const v of g.list) addOpt(og, v);
+              sel.appendChild(og);
+            }
+          } else {
+            for (const v of items) addOpt(sel, v);
+          }
+          if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+        }
+      } catch (err) {
+        $("dot").className = "dot err";
+        $("healthPill").className = "status-pill err";
+        $("healthPill").textContent = `offline (${err.message})`;
+      }
+    }
+
+    async function speakHttp() {
+      showError("");
+      setPhonemes("");
+      setMetrics({});
+      setBusy(true);
+      activeAbort = new AbortController();
+
+      const fmt = $("formatSelect").value;
+      const sr = Number($("srSelect").value);
+      const t0 = performance.now();
+
+      try {
+        const res = await fetch(`${baseUrl()}/v1/audio/speech`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...authHeaders() },
+          signal: activeAbort.signal,
+          body: JSON.stringify({
+            input: $("textInput").value,
+            voice: $("voiceSelect").value || undefined,
+            tone: $("toneSelect").value,
+            response_format: fmt,
+            sample_rate: sr,
+            steps: Number($("stepsInput").value) || 16,
+            best_of: Number($("bestOfInput").value) || 2,
+            seed: Number($("seedInput").value) || 42,
+            text_mode: $("textModeSelect").value,
+          }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err?.error?.message || `HTTP ${res.status}`);
+        }
+        const buf = await res.arrayBuffer();
+        const elapsed = performance.now() - t0;
+        const blob = fmt === "pcm"
+          ? pcm16ChunksToWavBlob([buf], sr)
+          : new Blob([buf], { type: res.headers.get("content-type") || "audio/wav" });
+
+        setAudioBlob(blob, `pashmak.${fmt === "pcm" ? "wav" : fmt}`);
+        $("audioPlayer").play().catch(() => {});
+
+        const dur = res.headers.get("x-audio-duration-s");
+        const rtf = res.headers.get("x-rtf");
+        const g2p = res.headers.get("x-g2p-ms");
+        const nChunks = res.headers.get("x-text-chunks");
+        setMetrics({
+          ttfa: `${Math.round(elapsed)} ms`,
+          total: `${Math.round(elapsed)} ms`,
+          dur: dur ? `${Number(dur).toFixed(2)} s` : "—",
+          extra: (nChunks ? `${nChunks} txt · ` : "") + (rtf ? `RTF ${rtf}` + (g2p ? ` · G2P ${g2p}ms` : "") : "—"),
+        });
+      } catch (err) {
+        if (err.name !== "AbortError") showError(err.message);
+      } finally {
+        activeAbort = null;
+        setBusy(false);
+      }
+    }
+
+    async function speakWs() {
+      showError("");
+      setPhonemes("");
+      setMetrics({});
+      setBusy(true);
+
+      const sr = Number($("srSelect").value);
+      const wsBase = baseUrl().replace(/^http/, "ws");
+      const key = $("apiKey").value.trim();
+      const wsUrl = `${wsBase}/v1/audio/stream` + (key ? `?api_key=${encodeURIComponent(key)}` : "");
+
+      if (!audioCtx || audioCtx.sampleRate !== sr) {
+        if (audioCtx) { try { await audioCtx.close(); } catch {} }
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: sr });
+      }
+      if (audioCtx.state === "suspended") await audioCtx.resume();
+      nextPlayTime = audioCtx.currentTime + 0.04;
+      activeSources = [];
+
+      const rawChunks = [];
+      let firstChunkAt = null;
+      const t0 = performance.now();
+
+      const ws = new WebSocket(wsUrl);
+      ws.binaryType = "arraybuffer";
+      activeWs = ws;
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({
+          text: $("textInput").value,
+          voice: $("voiceSelect").value || undefined,
+          tone: $("toneSelect").value,
+          format: "pcm_s16le",
+          sample_rate: sr,
+          steps: Number($("stepsInput").value) || 8,
+          seed: Number($("seedInput").value) || 42,
+          text_mode: $("textModeSelect").value,
+        }));
+      };
+
+      ws.onmessage = (ev) => {
+        if (ev.data instanceof ArrayBuffer) {
+          if (firstChunkAt === null) {
+            firstChunkAt = performance.now() - t0;
+            $("mTtfa").textContent = `${Math.round(firstChunkAt)} ms`;
+          }
+          rawChunks.push(ev.data);
+          const int16 = new Int16Array(ev.data);
+          const audioBuf = audioCtx.createBuffer(1, int16.length, sr);
+          const ch = audioBuf.getChannelData(0);
+          for (let i = 0; i < int16.length; i++) ch[i] = int16[i] / 32768.0;
+
+          const src = audioCtx.createBufferSource();
+          src.buffer = audioBuf;
+          src.connect(audioCtx.destination);
+          const startAt = Math.max(audioCtx.currentTime + 0.01, nextPlayTime);
+          src.start(startAt);
+          nextPlayTime = startAt + audioBuf.duration;
+          activeSources.push(src);
+          $("mExtra").textContent = `${rawChunks.length} chunks`;
+          return;
+        }
+
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "started") {
+          setPhonemes(msg.normalized_text || "");
+          if (msg.total_chunks && msg.total_chunks > 1) {
+            $("mExtra").textContent = `streaming ${msg.total_chunks} text chunks…`;
+          }
+        } else if (msg.type === "done") {
+          setMetrics({
+            ttfa: `${Math.round(msg.ttfa_ms)} ms`,
+            total: `${Math.round(msg.total_ms)} ms`,
+            dur: `${Number(msg.duration_s).toFixed(2)} s`,
+            extra: `${msg.chunks} chunks`,
+          });
+          if (rawChunks.length > 0) {
+            setAudioBlob(pcm16ChunksToWavBlob(rawChunks, sr), "pashmak_stream.wav");
+          }
+          ws.close();
+          activeWs = null;
+          setBusy(false);
+        } else if (msg.type === "error") {
+          showError(msg.message || "WebSocket error");
+          ws.close();
+          activeWs = null;
+          setBusy(false);
+        }
+      };
+
+      ws.onerror = () => {
+        showError("WebSocket connection failed. Check server URL and API key.");
+        activeWs = null;
+        setBusy(false);
+      };
+
+      ws.onclose = () => {
+        activeWs = null;
+        setBusy(false);
+      };
+    }
+
+    $("refreshBtn").onclick = checkHealth;
+    $("stopBtn").onclick = stopPlayback;
+    $("speakBtn").onclick = () => (mode === "ws" ? speakWs() : speakHttp());
+
+    checkHealth();
+  </script>
+</body>
+</html>

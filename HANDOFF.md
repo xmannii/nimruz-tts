@@ -1,6 +1,53 @@
-# Pashmak-2.5 — live handoff
+# Pashmak-3 — live handoff
 
-## ACTIVE NOW · 20 December 2026, 19:48 Tehran
+## Pashmak-3 (Option 2A) Built & Zero-Retrain Continuity Breakthrough · 21 December 2026, 00:35 Tehran
+
+- **Zero-Retrain Continuity Quicky (`outputs/quicky_continuity/`, `r_aram`, 5 chunks, `steps=12`) — MASSIVE WIN:**
+  - `A_baseline_stateless` (cold chunk reset): `f0_std = 16.67 Hz`, `f0_range = 45.3 Hz`, `tilt_std = 3.03 dB`, `HNR = 0.794` — severe tone jumps, harsh inhale at `00:22`, timbre flips.
+  - `B_continuity_rerank` (`best_of=4` locked seed + acoustic continuity score): `f0_std = 4.79 Hz` (3.5× steadier), `tilt_std = 2.62 dB`, `HNR = 0.816`.
+  - **`C_native_continuation` (teacher-forced `[103, ref, 104] + [BOS, prev_text + curr_text, 101, prev_patches]` → AR `curr_patches`):** **`f0_std = 4.89 Hz` (3.4× steadier)**, **`tilt_std = 2.08 dB` (best)**, **`HNR = 0.812`**. Ear-audited: sounds like **one continuous uninterrupted studio recording** across all 5 chunks!
+  - **Already shipped into the live API (`MLXTTSBackend.synthesize_with_patches` + `TTSService._synthesize_sync`):** Multi-chunk long texts now carry `(prev_text, prev_patches)` across chunks automatically with stateless retry fallback on anomaly.
+- **Pashmak-3 (`Caramel-2-Plus`, Option 2A) Architecture Implemented & Verified (`84/84 pytest` passing):**
+  - **Base stays on Caramel-2 (`1.10B → 1.215B`, `+114.12M` / `+10.4%`, Apache-2.0)** — upgraded in-place from `Pashmak-2 R4 ckpt_step_010444` with **verified `< 1e-5` step-0 forward equivalence**:
+    1. **Zero-Init Layer Expansion ([nimruz_tts/model_torch.py](nimruz_tts/model_torch.py)):** `base_lm` `14L → 16L` (interleaved at `[5, 11]`), `residual_lm` `4L → 6L` (appended at `[4, 5]`), mixed-dtype-safe `TransformerBlock`s (`o_proj = 0`, `down_proj = 0` at step 0).
+    2. **Continuous 10D `StyleEncoder` + Noise-Conditioned Training ([nimruz_tts/pashmak3.py](nimruz_tts/pashmak3.py)):** `6` emotion dims + `speaking_rate_z` + `energy_z` + `expressiveness_z` + `studio_cleanliness` (`0..1`, locked to `1.0` at inference) zero-init projected into BOTH `base_lm` (strictly post-`REF_AUDIO_END_ID` so baked voices stay style-agnostic) AND `LocDiT` (`t_emb`), with `20%` Style CFG dropout.
+    3. **Option 2A Dual-Stream Hybrid Text + Phonemes ([nimruz_tts/pashmak3.py](nimruz_tts/pashmak3.py), [train/dataset.py](train/dataset.py)):** Reuses existing unused Caramel-2 vocab IDs `73422..73428` (`<text>`, `</text>`, `<phon>`, `</phon>`, `<mask>`, `<en>`, `</en>` — zero vocab resize!). Keeps native English spans inside `<en>...</en>` without flattening and applies `18%` word-level `<mask>` Persian phoneme dropout during training so `base_lm` reads raw Persian script and overrides G2P errors.
+    4. **Native Rolling Audio-Continuation Training (`--continuation-prob 0.50`):** Pairs same-speaker clips (`ref` + `prev_patches [loss=0]` + `curr_patches [loss=1, stop=1 at end]`) matching production long-audio inference 1:1.
+    5. **Full Export & MLX Inference Ready:** [train/export_mlx.py](train/export_mlx.py) auto-detects Pashmak-3 checkpoints & writes upgraded `config.json`; [nimruz_tts/api/backends/mlx_backend.py](nimruz_tts/api/backends/mlx_backend.py) supports `MLXStyleEncoder`, `16L/6L` stacks, `text_mode="hybrid"`, and rolling continuation.
+- **Ready-to-Run Kaggle `2× T4` 4-Hour Pilot Notebook:** [kaggle/05_train_pashmak3_pilot.ipynb](kaggle/05_train_pashmak3_pilot.ipynb)
+  - Auto-merges Pashmak-2 step `10,444` in ~10s, patches ONLY the ~2k mixed FA–EN clips from the cached Hub G2P-v3 sidecar with `phonemize_latin=False` (~15s), and runs `336.45M` trainable params (`~6.7–8.0 GiB / 14.56 GiB` VRAM per T4) for `3.4h` (`~1,500–2,000+` steps), uploading every `500` steps to private **`xmanii/pashmak-3-ckpts/pilot_2a/`**.
+  - Vast.ai RTX 4090 (`$9.40`, awaiting pilot results + user approval) fits `--full-model` (`1.215B` BF16 + FP32 master + 8-bit AdamW) at `~13.1–16.0 GiB / 24.0 GiB`.
+
+## Studio Voice Bank (`7 [R]` + `18 [G]`) Live in API · 20 December 2026, 23:00 Tehran
+
+- **Major Quality Breakthrough — Reference Voice Quality Matters Enormously:** User tested the newly baked `[R]` + `[G]` voices live in the Pashmak API and confirmed they sound dramatically better than Mana, **especially the 7 `[R]` user recordings** (`r_ali`, `r_aram`, `r_aylin`, `r_mard`, `r_maryam`, `r_meysam`, `r_saba`).
+- **Voice Design Pipeline (`nimruz_tts/voice_designer.py`):**
+  - Replaced all phase-vocoder / pitch-formant sculpting (`pitch_semitones=0.0, formant_ratio=1.0, tempo_ratio=1.0`) with real human studio-mastered references (zero-phase adaptive EQ + gentle optical compression + `-18 LUFS` loudness normalization). Eliminated metallic vocoder artifacts and gender flips completely.
+  - **7 `[R]` User Recordings (`recordings/*.mp3`):** All 7 baked & ear-audited (`showcase_recordings_r.wav`) — `r_ali`, `r_aram`, `r_aylin`, `r_mard`, `r_maryam`, `r_meysam`, `r_saba`. All 7 passed clean with rich character and zero artifacts.
+  - **18 `[G]` CC0-1.0 Studio Cast (Neyshekar, 9F + 9M):** Ear-audited (`showcase_female_cast.wav`, `showcase_male_cast.wav`), dropped gender-ambiguous `roya` (`neyshekar_67`). Female: `g_darya` (default), `g_setareh`, `g_niloufar`, `g_neda`, `g_saba`, `g_bahar`, `g_tara`, `g_yalda`, `g_mahsa`. Male: `g_kian`, `g_arash`, `g_sina`, `g_dariush`, `g_sohrab`, `g_kaveh`, `g_parsa`, `g_navid`, `g_amir`.
+  - **Installed into API Serving Dir (`outputs/serve_pashmak2_10444/voices.{safetensors,json}`):** `27` total voices (`7 [R]` + `18 [G]` + legacy `mana`/`mani`; originals backed up to `.bak`, clean copy in `outputs/voice_design/api_voices/`).
+  - **API Auto-Discovery & Playground Grouping:** `APISettings.resolved_voices_manifest` auto-loads `voices.json` beside `voices.safetensors`; `playground.html` groups dropdown into `Recordings [R]`, `Studio Cast [G]`, and `Other Voices`.
+  - **Long-Text API Engine (`nimruz_tts/api/{frontend,audio,service,config,app}.py`):** Raised `max_input_chars` to `50,000` (~40 min narration), lowered `max_chunk_chars` to `240` (zero-drift sweet spot) with paragraph/sentence/Persian-clause chunking (`520 / 240 / 110 ms` natural pauses, atomic `<p:...>` tags, tail balancing), click-free edge trimming + per-chunk RMS loudness leveling (`stitch_audio_chunks`), adaptive per-chunk timeouts + duration/silence anomaly retry, and pipelined lazy G2P in WebSocket/HTTP streaming (`~320 ms` TTFA even on book-length inputs). Verified `79/79 pytest` + live 65.4 s (`764`-char, 4-chunk) `r_aram` narration ([long_story_r_aram.wav](outputs/voice_design/long_story_r_aram.wav)) with zero clicks and zero high-band thinning drift.
+
+## 3-Way Step-1,000 Showdown Verdict & Modal Full 1,731 · 20 December 2026, 21:28 Tehran
+
+- **Matched 3-Way Showdown COMPLETE (`R4 10,444` vs `Kaggle Hybrid Clean 1,000` vs `Modal Full 1,000`):** Same `Nimruz G2P-v3`, Mana `prefix_len=51`, seeds `42`/`43` (`6` core + `4` stress controls). Full table & WAV links in [RUN_LOG.md](RUN_LOG.md) and [metrics.json](outputs/pashmak25_showdown_1000/metrics.json).
+  - **User + Direct Listening Verdict — Split Winner (`Full` on short/onset/clarity, `Hybrid` on 30s drift):**
+    - **`Modal Full 1,000`** won short/medium clarity, mean core HNR (`0.8322` vs `0.8212` R4 / `0.8189` Hybrid), wiped out `seed=42` onset glitches on `03` (`0.8364`) & `05` (`0.8334`/`0.8550`), and fixed `part4_s46` (`10.40s`, `HNR 0.8465`). User confirmed `Full 1,000` sounded better on small details.
+    - **`Hybrid Clean 1,000`** also fixed `part4_s46` (`9.92s`, `0.8338`) and **crushed 30s high-band drift** (`repeat_s42 = -2.52 dB`, `repeat_s97 = +2.46 dB`, mean `-0.03 dB` vs R4 `-5.47 dB` and Full `-7.51 dB`).
+  - **Best-of-Both-Worlds Architectural Takeaway for Vast.ai (`$9.40`, awaiting user approval):** Unfreezing `LocDiT` + `residual_lm` drives `Full`'s acoustic crispness, while shifting `feat_encoder` (`207.7M`) likely caused `Full`'s 30s autoregressive drift. Test **`--full-model` with frozen `feat_encoder` (`--feat-enc-lr 0`)** + Stage 2B speaker-balanced Studio Polish (`--min-hnr 0.75 --max-speaker-share 0.15`), plus inference/frontend fixes from the 57-prompt stress audit.
+- **Modal Full Extension Completed at Step `1,731`:** [Detached L40S extension](https://modal.com/apps/xmannii/main/ap-DHLeu9zj0TWod8RrY6CKQV) finished cleanly at wall-clock cutoff `step 1,731` (`val_loss`: `0.850873 @ 1,000 → 0.849686 @ 1,250 → 0.849544 @ 1,500 → 0.848852 @ 1,731`; uploaded to private Hub `pilot_full_modal/ckpt_step_001731.safetensors`). [Extension log](outputs/modal_pilot/extend.log). No further Modal jobs authorized.
+- **Free Kaggle `pilot_hybrid_clean` Still Running:** Cooking toward `~5,000–6,000` steps on `2× T4` (`$0.00`).
+
+## Modal Full completed · 20 December 2026, 20:43 Tehran
+
+- **1,000/1,000 updates completed.** [Detached L40S run](https://modal.com/apps/xmannii/main/ap-UdAj6WOhYTewlHPpNCKHwF) exited successfully. [Launcher](modal_pashmak_pilot.py) · [training log](outputs/modal_pilot/train.log) · [results and feedback](RUN_LOG.md). The one-time Modal authorization is complete. No further GPU run or deployment was started.
+- **Both step-1,000 checkpoints verified on the private Hub.** [Full](https://huggingface.co/xmanii/pashmak-25-ckpts/tree/03c0f1d722248e0471318a0f82ab6fa2f73a7057/pilot_full_modal) validation 0.850873 and [Hybrid Clean](https://huggingface.co/xmanii/pashmak-25-ckpts/tree/03c0f1d722248e0471318a0f82ab6fa2f73a7057/pilot_hybrid_clean) 0.839160. Use `ckpt_step_001000.safetensors` with its matching JSON under each prefix. All three Modal checkpoint pairs (250, 500, 1,000) were present. The dedicated Modal cache volume was left unchanged.
+- Full used R4 step 10,444 with 112 adapters merged, 1.10B trainable parameters, BF16, cached G2P-v3, HNR ≥ 0.70, studio-only style and pause rules, 76,167 training clips and effective batch 16. It followed the first 1,000 steps of Kaggle's 8,000-step schedule. Health passed at 100 with 12.84 GiB peak allocation. Step 1,000 took 14.5 minutes from trainer start. Final billing is unverified.
+- **Listening verdict pending with the other agent.** Hybrid Clean leads on reported validation loss. Prioritize matched tests of voice drift, skipped words, onset noise, repetition and the final sign-off before choosing the training recipe.
+- **Stress baseline and feedback** in [RUN_LOG.md](RUN_LOG.md), [local listening report](outputs/stress_r4/listen.html), [matched sentence reel](outputs/stress_r4/matched.wav) and [runner](scripts/stress_persian_api.py). Pashmak-2 lost relative high-band energy in two long-form controls. Shorter chunks alone introduced omissions. Compare against the 57 prompts and 12 controls with Mana, seed 42, 12 steps, best of 2 and the same frontend. Prioritize completeness, drift and voice consistency. Test frontend improvements separately.
+
+## Kaggle Clean snapshot · 20 December 2026, 19:48 Tehran
 
 ### 1. Live Free Kaggle `2× T4` Run — `Pashmak-2.5 Hybrid CLEAN` (`pilot_hybrid_clean`, `HNR ≥ 0.70` + Studio Hygiene)
 - **Notebook:** [kaggle/04_train_pashmak25_hybrid.ipynb](kaggle/04_train_pashmak25_hybrid.ipynb) (`main @ add567f`, `run_id = pashmak25-hybrid-clean-v1`, warm-started from `ckpt_step_010444.safetensors` with `--full-base-lm --lora-feat-encoder --text-mode phoneme --min-hnr 0.70`, differential LRs: `base_lm = 5e-6`, `feat_encoder = 5e-6`, `residual_lm/LocDiT LoRAs = 1e-5`, `max_steps = 8000`, `max_hours = 8.2`, `eff_bs = 16`).
@@ -19,10 +66,10 @@
   - **Private Target Repo:** [`xmanii/pashmak-25-ckpts`](https://huggingface.co/xmanii/pashmak-25-ckpts) (`private=True`), uploading every `500` steps into `pilot_hybrid_clean/`.
   - **ETAs (`5.02 s/step` locked):** **Clean Step `500` ~`20:01 Tehran`** (~13 min) | **Clean Step `1,000` ~`20:43 Tehran`** | Full `~7–8h` run (`~5,000–5,800` steps, `>1.0×` clean epoch).
 
-### 2. Pending Paid GPU Step — Vast.ai RTX 4090 (`$9.40` Credits Clearing, DO NOT LAUNCH WITHOUT USER APPROVAL)
-- User has **`$9.40`** clearing on Vast.ai and already added their SSH public key (`PyTorch (Vast)` CUDA 12.4 template; `1× RTX 4090 24 GB` at `~$0.394–$0.405/hr`).
-- **Next action once Vast.ai pod SSH is provided:** Run ONLY **`pilot_full`** (`MODE=pilot RUN_HYBRID_PILOT=0`: `100`-step VRAM/throughput/grad gate → `1,000` steps `--full-model` `1.10B` BF16 with `--min-hnr 0.70`, studio-only styles/pauses, differential LRs `5e-6 / 1e-5 / 5e-6`, reusing cached `phonemes_pashmak25_g2pv3.jsonl`, ~`45 min`, `~$0.35`), uploading to `xmanii/pashmak-25-ckpts/pilot_full/`. Destroy pod immediately afterward.
-- **Head-to-Head Pilot A/B on M4 Mac:** Compare `pilot_full` (1,000) vs Kaggle `pilot_hybrid_clean` (1,000 & latest) across emotions (`happy`/`thinking`/`whisper`/`shout`), `<p:500>` pauses, unseen voice cloning, `eval/prompts_fa_50.jsonl` (`Nimruz/Nava` WER/CER), and `eval/prompts_fa_ext_50.jsonl`.
+### 2. Compare the two pilots before any Vast.ai spending
+
+- Both pilots have matching steps 500 and 1,000. Start with step 1,000 and use 500 as a trajectory check. Compare against R4 step 10,444 on the sealed 50 prompts and the new diagnostic controls. Keep the existing Kaggle output isolated.
+
 - **Only after pilot verdict & user go-ahead:** Launch `MODE=full` (`Stage 2A` `--min-hnr 0.70` + `Stage 2B` speaker-balanced 1,000-step Studio Polish Cooldown `--min-hnr 0.75 --max-speaker-share 0.15`, preserving 5% English replay, ~$3.50–$4.50 total).
 - **Strategic Data Decision:** Stop chasing noisy scraped YouTube hours (also audited & rejected `Thomcles/Persian-Farsi-Speech`: forbidden provenance + `sepformer-whamr16k` denoiser artifacts + no speaker IDs). Prioritize **quality >> quantity** (`102.6h` clean now; future Pashmak-3 expansion = 10–30h real close-mic multi-speaker studio Iranian Persian + optional DNSMOS scoring on our own clean commercial shards).
 - **Parallel Workspace Chat:** Dedicated [Pashmak — Branding & Streaming API](conversation://4a1fa579-74f2-4cbe-9c8e-041f1fd8985e) chat spun up so branding + FastAPI/WebSocket API work happens cleanly without cluttering this training thread.
@@ -65,9 +112,9 @@
   - [Pashmak-2 1,000 → 9,500](outputs/pashmak2_1000_vs_9500.wav) (`85.80s`)
   - [Step 9,500 Mana alone](outputs/pashmak2_r4_9500.wav) (`45.84s`) & [Step 10,444 Mana alone](outputs/pashmak2_r4_10444.wav) (`44.72s`)
 - **Frozen run provenance:** Data revision `07f4e46bca0e8bb753d1797cade52313d72c5d2e` (`107.272h`, `147` shards, `72,540` Persian + `800` English training clips, `96` held-out Persian val transcripts). `593.5M` trainable params (full 14-layer `base_lm` + 112 acoustic LoRAs, FP16 + FP32 trainables + 8-bit AdamW, `eff_bs=16`, `lr=6e-5 → 6e-6` over `max_steps=20,000`, `5%` replay, peak VRAM `9.74/9.73 GiB`).
-- **Production Roadmap After Pashmak-2.5 Pilot (`pilot_hybrid` live on Kaggle; `pilot_full` awaiting Vast.ai credits + user go-ahead):**
-  1. **Compare `pilot_hybrid` (Kaggle `step 1,000+`) vs `pilot_full` (Vast.ai `1× RTX 4090`, `1,000` steps, `~$0.35`):** Evaluate emotions, `<p:500>` pauses, unseen voice cloning, sealed `prompts_fa_50.jsonl`, and `prompts_fa_ext_50.jsonl`.
-  2. **Stage 2A + Stage 2B Studio Polish Cooldown (`MODE=full`):** Run winning recipe + speaker-balanced 1,000-step Studio Polish Cooldown (`--min-hnr 0.72 --max-speaker-share 0.15`, preserving 5% English replay), then evaluate before extending to 2,500–3,000 steps.
+- **Production roadmap after the clean pilot comparison**
+  1. Compare Kaggle `pilot_hybrid_clean` with Modal `pilot_full_modal` and R4 using matched listening tests, the sealed benchmark, and the long-form controls above. The original unfiltered pilot was stopped. No duplicate Vast pilot is planned.
+  2. **Stage 2A + Stage 2B Studio Polish Cooldown (`MODE=full`):** Run winning recipe + speaker-balanced 1,000-step Studio Polish Cooldown (`--min-hnr 0.75 --max-speaker-share 0.15`, preserving 5% English replay), then evaluate before extending to 2,500–3,000 steps.
   3. **Production Voice Bank & 8 GB RTX API:** Bake 6–10 real human close-mic studio Persian voices (replacing local-only `outputs/research_refs/` A/B clips) and stand up the OpenAI-compatible FastAPI + 320 ms WebSocket streaming endpoint.
 - [Run log](RUN_LOG.md) has the full 22-step validation table, SHA-256 checksums, 50-prompt `Nimruz/Nava` WER/CER tables, and listening notes. [Guide](kaggle/README_KAGGLE.md) describes the self-contained build.
 

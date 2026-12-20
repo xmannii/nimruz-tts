@@ -1,0 +1,387 @@
+"""Audio encoding, resampling, streaming WAV headers, and mastering utilities."""
+
+from __future__ import annotations
+
+import io
+import math
+import shutil
+import struct
+import subprocess
+from pathlib import Path
+from typing import Optional, Sequence, Tuple
+
+import numpy as np
+import soundfile as sf
+from scipy import ndimage, signal
+
+NATIVE_SAMPLE_RATE = 48000
+
+MEDIA_TYPES: dict[str, str] = {
+    "wav": "audio/wav",
+    "pcm": "audio/pcm",
+    "mp3": "audio/mpeg",
+    "opus": "audio/ogg",
+    "flac": "audio/flac",
+    "aac": "audio/aac",
+}
+
+
+def find_ffmpeg() -> Optional[str]:
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    for candidate in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"):
+        if Path(candidate).exists():
+            return candidate
+    return None
+
+
+def float32_to_pcm16(audio: np.ndarray) -> bytes:
+    """Convert mono float32 samples in [-1, 1] to little-endian signed 16-bit PCM bytes."""
+    arr = np.asarray(audio, dtype=np.float32)
+    if arr.ndim > 1:
+        arr = arr.reshape(-1)
+    clipped = np.clip(arr, -1.0, 1.0)
+    return (clipped * 32767.0).astype("<i2").tobytes()
+
+
+def float32_to_f32le(audio: np.ndarray) -> bytes:
+    """Convert mono float32 samples to little-endian 32-bit float bytes."""
+    arr = np.asarray(audio, dtype="<f4")
+    if arr.ndim > 1:
+        arr = arr.reshape(-1)
+    return arr.tobytes()
+
+
+def resample_audio(audio: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarray:
+    """High-quality polyphase resampling when target_sr differs from orig_sr."""
+    arr = np.asarray(audio, dtype=np.float32)
+    if orig_sr == target_sr or arr.size == 0:
+        return arr
+    g = math.gcd(orig_sr, target_sr)
+    return signal.resample_poly(arr, target_sr // g, orig_sr // g).astype(np.float32)
+
+
+def wav_header_streaming(sample_rate: int = NATIVE_SAMPLE_RATE, channels: int = 1, bits_per_sample: int = 16) -> bytes:
+    """Build a 44-byte RIFF/WAVE header with unknown data size for HTTP chunked streaming."""
+    byte_rate = sample_rate * channels * (bits_per_sample // 8)
+    block_align = channels * (bits_per_sample // 8)
+    unknown = 0xFFFFFFFF
+    return struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        unknown,
+        b"WAVE",
+        b"fmt ",
+        16,  # PCM fmt chunk size
+        1,  # PCM format
+        channels,
+        sample_rate,
+        byte_rate,
+        block_align,
+        bits_per_sample,
+        b"data",
+        unknown,
+    )
+
+
+def master_audio(
+    audio: np.ndarray,
+    rate: int = NATIVE_SAMPLE_RATE,
+    target_lufs: float = -16.0,
+    voip_conditioning: bool = False,
+) -> np.ndarray:
+    """Apply Caramel-2 style broadcast voice mastering: 72 Hz HPF, +1 dB @ 2.7 kHz EQ, -16 LUFS limiter."""
+    import pyloudnorm as pyln
+
+    x = np.asarray(audio, dtype=np.float64)
+    if x.size == 0 or float(np.max(np.abs(x))) < 0.001:
+        return x.astype(np.float32)
+
+    sos = signal.butter(2, 72, btype="highpass", fs=rate, output="sos")
+    y = signal.sosfilt(sos, x)
+    w = 2.0 * math.pi * 2700.0 / rate
+    a = 10.0 ** (1.0 / 40.0)
+    alpha = math.sin(w) / 1.6
+    mid = -2.0 * math.cos(w)
+    y = signal.lfilter(
+        [1.0 + alpha * a, mid, 1.0 - alpha * a],
+        [1.0 + alpha / a, mid, 1.0 - alpha / a],
+        y,
+    )
+
+    if voip_conditioning:
+        ffmpeg = find_ffmpeg()
+        if ffmpeg:
+            scale = min(1.0, 0.80 / max(float(np.max(np.abs(y))), 1e-9))
+            fmt = ["-f", "f32le", "-ar", str(rate), "-ac", "1"]
+            ff = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error"]
+            enc = subprocess.check_output(
+                ff
+                + fmt
+                + [
+                    "-i",
+                    "-",
+                    "-c:a",
+                    "libopus",
+                    "-application",
+                    "voip",
+                    "-b:a",
+                    "48k",
+                    "-frame_duration",
+                    "20",
+                    "-vbr",
+                    "on",
+                    "-f",
+                    "ogg",
+                    "-",
+                ],
+                input=(y * scale).astype("<f4").tobytes(),
+            )
+            dec = subprocess.check_output(
+                ff + ["-f", "ogg", "-c:a", "libopus", "-i", "-"] + fmt + ["-"],
+                input=enc,
+            )
+            y = np.frombuffer(dec, "<f4").astype(np.float64)[: len(y)] / scale
+
+    padded = np.pad(y, (0, max(0, round(rate * 0.4) - len(y))))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        before = float(pyln.Meter(rate).integrated_loudness(padded))
+    gain = min(24.0, target_lufs - before) if (np.isfinite(before) and before > -55.0) else 0.0
+    size = max(1, rate // 1000)
+    peaks = np.maximum.reduceat(np.abs(y), np.arange(0, len(y), size))
+    ceiling = 10.0 ** (-1.35 / 20.0)
+    out = y
+    for _ in range(3):
+        factor = 10.0 ** (gain / 20.0)
+        trim = np.minimum(0.0, 20.0 * np.log10(ceiling / np.maximum(peaks * factor, 1e-9)))
+        if trim.min() < 0.0:
+            held = ndimage.minimum_filter1d(trim, 45, origin=10, mode="nearest")
+            smooth = ndimage.gaussian_filter1d(held, 4, truncate=2.5, mode="nearest")
+            env = np.interp(np.arange(len(y)) / size, np.arange(len(smooth)), smooth)
+            out = y * (10.0 ** ((gain + env) / 20.0))
+        else:
+            out = y * factor
+        out_pad = np.pad(out, (0, max(0, round(rate * 0.4) - len(out))))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            after = float(pyln.Meter(rate).integrated_loudness(out_pad))
+        if (
+            not np.isfinite(after)
+            or not np.isfinite(before)
+            or before <= -55.0
+            or gain >= 24.0
+            or (target_lufs - after) < 0.06
+        ):
+            break
+        gain = min(24.0, gain + target_lufs - after)
+    peak = float(np.max(np.abs(out)))
+    if peak > ceiling:
+        out = out * (ceiling / peak)
+    return out.astype(np.float32)
+
+
+def trim_chunk_edges(
+    audio: np.ndarray,
+    rate: int = NATIVE_SAMPLE_RATE,
+    threshold_db: float = -44.0,
+    keep_lead_ms: float = 25.0,
+    keep_tail_ms: float = 40.0,
+    fade_ms: float = 12.0,
+) -> np.ndarray:
+    """Trim excess dead silence on chunk edges and apply click-free raised-cosine fades."""
+    x = np.asarray(audio, dtype=np.float32)
+    if x.ndim > 1:
+        x = x.reshape(-1)
+    if x.size == 0:
+        return x
+
+    peak = float(np.max(np.abs(x)))
+    if peak < 1e-5:
+        return x
+
+    frame_len = max(1, int(round(rate * 0.01)))  # 10 ms frames
+    n_frames = x.size // frame_len
+    if n_frames > 2:
+        framed = x[: n_frames * frame_len].reshape(n_frames, frame_len)
+        rms = np.sqrt(np.mean(framed * framed, axis=1) + 1e-12)
+        thresh = peak * (10.0 ** (threshold_db / 20.0))
+        active = np.flatnonzero(rms >= thresh)
+        if active.size > 0:
+            lead_samples = int(round(rate * keep_lead_ms / 1000.0))
+            tail_samples = int(round(rate * keep_tail_ms / 1000.0))
+            start = max(0, int(active[0]) * frame_len - lead_samples)
+            end = min(x.size, (int(active[-1]) + 1) * frame_len + tail_samples)
+            if end > start:
+                x = x[start:end]
+
+    out = x.copy()
+    fade_n = min(int(round(rate * fade_ms / 1000.0)), out.size // 4)
+    if fade_n > 1:
+        ramp = (0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, fade_n, dtype=np.float32)))).astype(np.float32)
+        out[:fade_n] *= ramp
+        out[-fade_n:] *= ramp[::-1]
+    return out
+
+
+def _active_rms(audio: np.ndarray, rate: int = NATIVE_SAMPLE_RATE) -> float:
+    x = np.asarray(audio, dtype=np.float32)
+    if x.size == 0:
+        return 0.0
+    frame_len = max(1, int(round(rate * 0.02)))
+    n_frames = x.size // frame_len
+    if n_frames == 0:
+        return float(np.sqrt(np.mean(x * x) + 1e-12))
+    framed = x[: n_frames * frame_len].reshape(n_frames, frame_len)
+    rms = np.sqrt(np.mean(framed * framed, axis=1) + 1e-12)
+    peak_rms = float(np.max(rms))
+    if peak_rms < 1e-5:
+        return 0.0
+    active = rms[rms >= peak_rms * 0.15]
+    return float(np.median(active)) if active.size > 0 else float(np.median(rms))
+
+
+def stitch_audio_chunks(
+    chunks: Sequence[np.ndarray],
+    pauses_ms: Sequence[int],
+    rate: int = NATIVE_SAMPLE_RATE,
+    level_match: bool = True,
+    max_gain_db: float = 4.5,
+) -> np.ndarray:
+    """Seamlessly join synthesized chunks with edge trimming, RMS leveling, and natural pauses."""
+    valid_pairs = [
+        (np.asarray(c, dtype=np.float32).reshape(-1), int(pauses_ms[i]) if i < len(pauses_ms) else 0)
+        for i, c in enumerate(chunks)
+        if np.asarray(c).size > 0
+    ]
+    if not valid_pairs:
+        return np.zeros(0, dtype=np.float32)
+    if len(valid_pairs) == 1:
+        return valid_pairs[0][0]
+
+    trimmed = [trim_chunk_edges(wav, rate=rate) for wav, _ in valid_pairs]
+
+    if level_match:
+        rms_vals = [_active_rms(w, rate=rate) for w in trimmed]
+        positive = [r for r in rms_vals if r > 1e-4]
+        if len(positive) >= 2:
+            target_rms = float(np.median(positive))
+            lo_gain = 10.0 ** (-max_gain_db / 20.0)
+            hi_gain = 10.0 ** (max_gain_db / 20.0)
+            leveled = []
+            for wav, r in zip(trimmed, rms_vals):
+                if r > 1e-4:
+                    gain = min(hi_gain, max(lo_gain, target_rms / r))
+                    # Avoid clipping prior to mastering
+                    peak = float(np.max(np.abs(wav)))
+                    if peak * gain > 0.96:
+                        gain = 0.96 / max(peak, 1e-9)
+                    leveled.append((wav * gain).astype(np.float32))
+                else:
+                    leveled.append(wav)
+            trimmed = leveled
+
+    parts = []
+    for idx, (wav, (_, pause_ms)) in enumerate(zip(trimmed, valid_pairs)):
+        parts.append(wav)
+        if idx + 1 < len(trimmed) and pause_ms > 0:
+            gap_n = int(round(rate * pause_ms / 1000.0))
+            if gap_n > 0:
+                parts.append(np.zeros(gap_n, dtype=np.float32))
+    return np.concatenate(parts)
+
+
+def _atempo_chain(speed: float) -> str:
+    """Build valid ffmpeg atempo filter chain (each stage in [0.5, 2.0])."""
+    factors = []
+    rem = float(speed)
+    while rem > 2.0:
+        factors.append(2.0)
+        rem /= 2.0
+    while rem < 0.5:
+        factors.append(0.5)
+        rem /= 0.5
+    factors.append(rem)
+    return ",".join(f"atempo={f:.4f}" for f in factors)
+
+
+def _encode_via_ffmpeg(audio: np.ndarray, sample_rate: int, fmt: str, speed: float = 1.0) -> bytes:
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise RuntimeError(f"ffmpeg is required to encode format={fmt!r} (or speed != 1.0)")
+
+    cmd = [
+        ffmpeg,
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "f32le",
+        "-ar",
+        str(sample_rate),
+        "-ac",
+        "1",
+        "-i",
+        "-",
+    ]
+    if abs(speed - 1.0) > 1e-3:
+        cmd.extend(["-filter:a", _atempo_chain(speed)])
+
+    if fmt == "mp3":
+        cmd.extend(["-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3", "-"])
+    elif fmt == "opus":
+        cmd.extend(["-c:a", "libopus", "-b:a", "64k", "-application", "voip", "-f", "ogg", "-"])
+    elif fmt == "aac":
+        cmd.extend(["-c:a", "aac", "-b:a", "128k", "-f", "adts", "-"])
+    elif fmt == "flac":
+        cmd.extend(["-c:a", "flac", "-f", "flac", "-"])
+    elif fmt == "wav":
+        cmd.extend(["-c:a", "pcm_s16le", "-f", "wav", "-"])
+    elif fmt == "pcm":
+        cmd.extend(["-c:a", "pcm_s16le", "-f", "s16le", "-"])
+    else:
+        raise ValueError(f"Unsupported audio format: {fmt!r}")
+
+    proc = subprocess.run(
+        cmd,
+        input=np.asarray(audio, dtype="<f4").tobytes(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"ffmpeg encoding failed ({fmt}): {err}")
+    return proc.stdout
+
+
+def encode_audio(
+    audio: np.ndarray,
+    orig_sr: int,
+    fmt: str,
+    target_sr: Optional[int] = None,
+    speed: float = 1.0,
+) -> Tuple[bytes, str]:
+    """Encode mono float32 waveform into the requested container/codec format."""
+    if fmt not in MEDIA_TYPES:
+        raise ValueError(f"Unsupported audio format {fmt!r}. Choose from: {', '.join(MEDIA_TYPES)}")
+
+    sr = target_sr or orig_sr
+    wav = resample_audio(audio, orig_sr, sr)
+    needs_tempo = abs(speed - 1.0) > 1e-3
+
+    if fmt == "pcm" and not needs_tempo:
+        return float32_to_pcm16(wav), MEDIA_TYPES["pcm"]
+
+    if fmt == "wav" and not needs_tempo:
+        buf = io.BytesIO()
+        sf.write(buf, wav, sr, format="WAV", subtype="PCM_16")
+        return buf.getvalue(), MEDIA_TYPES["wav"]
+
+    if fmt == "flac" and not needs_tempo:
+        buf = io.BytesIO()
+        sf.write(buf, wav, sr, format="FLAC", subtype="PCM_16")
+        return buf.getvalue(), MEDIA_TYPES["flac"]
+
+    data = _encode_via_ffmpeg(wav, sr, fmt, speed=speed)
+    return data, MEDIA_TYPES[fmt]

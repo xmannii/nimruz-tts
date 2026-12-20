@@ -51,7 +51,8 @@ def setup_distributed() -> tuple[int, int, int, torch.device]:
             device = torch.device("cpu")
         return rank, local_rank, world_size, device
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    # Validation passes the device index to fork_rng, even on single-GPU jobs.
+    device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
     return 0, 0, 1, device
 
 
@@ -106,12 +107,27 @@ def validation_loss(model, samples, rank, world_size, device, precision, seed):
                 batch = {k: v.unsqueeze(0).to(device) for k, v in sample.items()}
                 with torch.amp.autocast(device.type, enabled=device.type == "cuda" and precision != "fp32",
                                         dtype=torch.float16 if precision == "fp16" else torch.bfloat16):
-                    total += model(**batch, cfg_drop_rate=0.0)["loss"].detach().float()
+                    val_kwargs = {"cfg_drop_rate": 0.0}
+                    if getattr(model, "style_encoder", None) is not None or getattr(getattr(model, "module", None), "style_encoder", None) is not None:
+                        val_kwargs["style_cfg_drop_rate"] = 0.0
+                    total += model(**batch, **val_kwargs)["loss"].detach().float()
     finally:
         model.train()
     if world_size > 1:
         dist.all_reduce(total)
     return float(total) / len(samples)
+
+
+def compatible_resume(meta: dict, run_id: str, max_steps: int, schedule_steps: int) -> bool:
+    """Allow extending a completed pilot only inside its original schedule."""
+    prior_limit = meta.get("max_steps")
+    return (
+        meta.get("run_id") == run_id
+        and meta.get("schedule_steps", prior_limit) == schedule_steps
+        and isinstance(prior_limit, int)
+        and (prior_limit == max_steps or
+             (meta.get("step") == prior_limit and prior_limit < max_steps <= schedule_steps))
+    )
 
 
 def main() -> None:
@@ -127,11 +143,22 @@ def main() -> None:
     parser.add_argument("--full-model", action="store_true", help="Unfreeze all 1.1B parameters (base_lm + residual_lm + LocDiT + feat_encoder; RTX 4090 BF16)")
     parser.add_argument("--lora-feat-encoder", action="store_true", help="Also attach LoRA to PatchEncoder (feat_encoder)")
     parser.add_argument("--embed-lr-mult", type=float, default=1.0, help="LR multiplier for base_lm.embed_tokens")
-    parser.add_argument("--text-mode", choices=("persian", "phoneme"), default="persian")
+    parser.add_argument("--text-mode", choices=("persian", "phoneme", "hybrid"), default="persian")
     parser.add_argument("--phoneme-map", type=Path, default=None, help="Optional Negara v7.1 JSONL sidecar path")
+    parser.add_argument("--pashmak3", action="store_true", help="Enable Pashmak-3 Option 2A defaults (+2 base_lm, +2 residual_lm, ContinuousStyleEncoder, continuation=0.5, phoneme_drop=0.18)")
+    parser.add_argument("--extra-base-layers", type=int, default=0, help="Zero-init TransformerBlocks inserted into base_lm")
+    parser.add_argument("--extra-res-layers", type=int, default=0, help="Zero-init TransformerBlocks appended to residual_lm")
+    parser.add_argument("--enable-style-encoder", action="store_true", help="Attach zero-init 10D ContinuousStyleEncoder to base_lm + LocDiT")
+    parser.add_argument("--continuation-prob", type=float, default=0.0, help="Probability of rolling audio-continuation training pairs")
+    parser.add_argument("--phoneme-drop-prob", type=float, default=0.0, help="Word-level Persian phoneme dropout probability in hybrid mode")
+    parser.add_argument("--style-cfg-drop-rate", type=float, default=0.2, help="Per-sample style vector CFG dropout rate")
+    parser.add_argument("--max-total-len", type=int, default=512, help="Maximum unified token+patch sequence length")
+    parser.add_argument("--new-layers-lr", type=float, default=None, help="Optional differential LR for newly expanded Pashmak-3 layers and StyleEncoder")
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--grad-accum", type=int, default=16)
     parser.add_argument("--max-steps", type=int, default=4500)
+    parser.add_argument("--schedule-steps", type=int, default=None,
+                        help="Match a longer LR and data schedule while stopping at max-steps")
     parser.add_argument("--warmup-steps", type=int, default=150)
     parser.add_argument("--lr", type=float, default=1.2e-4)
     parser.add_argument("--min-lr", type=float, default=1.5e-5)
@@ -184,6 +211,21 @@ def main() -> None:
     parser.add_argument("--coverage", action="store_true")
     parser.add_argument("--deadline", type=float, default=None, help="Absolute monotonic session cutoff")
     args = parser.parse_args()
+    if args.pashmak3:
+        if args.extra_base_layers == 0:
+            args.extra_base_layers = 2
+        if args.extra_res_layers == 0:
+            args.extra_res_layers = 2
+        args.enable_style_encoder = True
+        if args.continuation_prob == 0.0:
+            args.continuation_prob = 0.50
+        if args.text_mode == "hybrid" and args.phoneme_drop_prob == 0.0:
+            args.phoneme_drop_prob = 0.18
+        if args.max_total_len == 512:
+            args.max_total_len = 640
+    schedule_steps = args.max_steps if args.schedule_steps is None else args.schedule_steps
+    if schedule_steps < args.max_steps:
+        parser.error("schedule-steps cannot be smaller than max-steps")
     if args.health_steps < 0 or args.health_steps > args.max_steps:
         parser.error("health-steps must be between 0 and max-steps")
     if args.resume is not None and args.init_from is not None:
@@ -211,6 +253,54 @@ def main() -> None:
         print(f"Starting Caramel-2 Persian training on {device} (world_size={world_size}, precision={args.precision})", flush=True)
 
     model = CaramelTorchModel.from_pretrained(args.weights_dir, device=device, dtype=base_dtype)
+    wants_p3_upgrade = (
+        args.extra_base_layers > 0
+        or args.extra_res_layers > 0
+        or (args.enable_style_encoder and model.style_encoder is None)
+    )
+
+    init_state = load_file(str(args.init_from)) if args.init_from is not None else None
+    init_is_already_p3 = False
+    if init_state is not None:
+        base_orig_n = len(model.base_lm.layers)
+        res_orig_n = len(model.residual_lm.layers)
+        init_is_already_p3 = any(
+            k.startswith("style_encoder.")
+            or (k.startswith("base_lm.layers.") and int(k.split(".")[2]) >= base_orig_n)
+            or (k.startswith("residual_lm.layers.") and int(k.split(".")[2]) >= res_orig_n)
+            for k in init_state
+        )
+
+    # When upgrading from a Pashmak-2 checkpoint into Pashmak-3, merge Pashmak-2 weights onto
+    # the original 14L/4L stack FIRST so newly inserted Pashmak-3 blocks remain strictly zero-init.
+    p3_pre_applied = False
+    if init_state is not None and wants_p3_upgrade and not init_is_already_p3:
+        direct_loaded, lora_merged = apply_init_checkpoint(
+            model,
+            init_state,
+            lora_r=args.lora_r,
+            lora_alpha=args.lora_alpha,
+        )
+        if direct_loaded + lora_merged == 0:
+            raise ValueError(f"Loaded 0 matching trainable tensors from --init-from {args.init_from}")
+        p3_pre_applied = True
+        if is_main:
+            print(
+                f"Warm-started base model from Pashmak-2 {args.init_from} "
+                f"({direct_loaded} direct tensors, {lora_merged} auto-merged LoRA layers) before Pashmak-3 upgrade",
+                flush=True,
+            )
+
+    if wants_p3_upgrade:
+        p3_info = model.upgrade_to_pashmak3(
+            extra_base_layers=args.extra_base_layers,
+            extra_res_layers=args.extra_res_layers,
+            enable_style_encoder=args.enable_style_encoder,
+        )
+        if is_main:
+            print(f"Upgraded model to Pashmak-3: {p3_info}", flush=True)
+            model.save_config(args.out_dir / "config.json")
+
     stats = apply_caramel_hybrid_lora(
         model,
         r=args.lora_r,
@@ -226,10 +316,10 @@ def main() -> None:
 
     start_step = 0
     best_step, best_loss = None, None
-    if args.init_from is not None:
+    if init_state is not None and not p3_pre_applied:
         direct_loaded, lora_merged = apply_init_checkpoint(
             model,
-            load_file(str(args.init_from)),
+            init_state,
             lora_r=args.lora_r,
             lora_alpha=args.lora_alpha,
         )
@@ -244,7 +334,7 @@ def main() -> None:
         if args.run_id:
             meta = json.loads(args.resume.with_suffix(".json").read_text())
             best_step, best_loss = meta.get("best_step"), meta.get("best_validation_loss")
-            if meta.get("run_id") != args.run_id or meta.get("max_steps") != args.max_steps:
+            if not compatible_resume(meta, args.run_id, args.max_steps, schedule_steps):
                 raise ValueError("Incompatible checkpoint recipe or schedule")
 
         loaded = load_trainable_state_dict(model, load_file(str(args.resume)))
@@ -268,9 +358,13 @@ def main() -> None:
     base_lr_mult = (args.base_lm_lr / args.lr) if args.base_lm_lr is not None else 1.0
     acoustic_lr_mult = (args.acoustic_lr / args.lr) if args.acoustic_lr is not None else 1.0
     feat_lr_mult = (args.feat_enc_lr / args.lr) if args.feat_enc_lr is not None else 1.0
+    new_lr_mult = (args.new_layers_lr / args.lr) if args.new_layers_lr is not None else 1.0
+    exp_base_prefixes = tuple(f"base_lm.layers.{i}." for i in getattr(raw_model, "expanded_base_layers", ()))
+    exp_res_prefixes = tuple(f"residual_lm.layers.{i}." for i in getattr(raw_model, "expanded_res_layers", ()))
 
     groups_by_bucket: dict[str, tuple[float, list]] = {
         "embed": (base_lr_mult * args.embed_lr_mult, []),
+        "new_layers": (new_lr_mult, []),
         "base_lm": (base_lr_mult, []),
         "feat_encoder": (feat_lr_mult, []),
         "acoustic": (acoustic_lr_mult, []),
@@ -280,13 +374,15 @@ def main() -> None:
         if not p.requires_grad:
             continue
         clean = n.removeprefix("module.")
-        if "base_lm.embed_tokens" in clean:
+        if clean.startswith("style_encoder.") or clean.startswith(exp_base_prefixes) or clean.startswith(exp_res_prefixes):
+            groups_by_bucket["new_layers"][1].append(p)
+        elif "base_lm.embed_tokens" in clean:
             groups_by_bucket["embed"][1].append(p)
         elif clean.startswith("base_lm."):
             groups_by_bucket["base_lm"][1].append(p)
         elif clean.startswith("feat_encoder."):
             groups_by_bucket["feat_encoder"][1].append(p)
-        elif clean.startswith("residual_lm.") or clean.startswith("estimator."):
+        elif clean.startswith("residual_lm.") or clean.startswith("estimator.") or clean.startswith("feat_decoder."):
             groups_by_bucket["acoustic"][1].append(p)
         else:
             groups_by_bucket["other"][1].append(p)
@@ -309,8 +405,9 @@ def main() -> None:
     dataset = CaramelLatentDataset(
         data_dir=args.data_dir,
         tokenizer_path=args.weights_dir / "tokenizer.json",
+        max_total_len=args.max_total_len,
         seed=args.seed + rank,
-        schedule_size=args.max_steps * effective_batch,
+        schedule_size=schedule_steps * effective_batch,
         schedule_seed=args.seed,
         skip_rows=start_step * effective_batch,
         require_full_mix=args.require_full_mix,
@@ -320,6 +417,9 @@ def main() -> None:
         min_hnr=args.min_hnr,
         exclude_sources=[s.strip() for s in args.exclude_sources.split(",") if s.strip()],
         max_speaker_share=args.max_speaker_share,
+        continuation_prob=args.continuation_prob,
+        phoneme_drop_prob=args.phoneme_drop_prob,
+        include_style_vec=(getattr(raw_model, "style_encoder", None) is not None),
     )
     sampler = None
     if world_size > 1:
@@ -386,6 +486,7 @@ def main() -> None:
                     "best_validation_loss": best_loss,
                     "run_id": args.run_id,
                     "max_steps": args.max_steps,
+                    "schedule_steps": schedule_steps,
                     "lora_r": args.lora_r,
                     "lora_alpha": args.lora_alpha,
                     "full_model": args.full_model,
@@ -393,6 +494,11 @@ def main() -> None:
                     "lora_feat_encoder": args.lora_feat_encoder,
                     "text_mode": args.text_mode,
                     "embed_lr_mult": args.embed_lr_mult,
+                    "pashmak3": getattr(raw_model, "cfg", {}).get("pashmak3"),
+                    "extra_base_layers": args.extra_base_layers,
+                    "extra_res_layers": args.extra_res_layers,
+                    "continuation_prob": args.continuation_prob,
+                    "phoneme_drop_prob": args.phoneme_drop_prob,
                     "elapsed_h": round((time.monotonic() - t_start) / 3600.0, 3),
                 },
                 indent=2,
@@ -439,6 +545,13 @@ def main() -> None:
 
             with sync_ctx:
                 with torch.amp.autocast(device_type=device.type, dtype=autocast_dtype, enabled=autocast_enabled):
+                    fwd_kwargs = {
+                        "cfg_drop_rate": args.cfg_drop_rate,
+                        "stop_loss_weight": args.stop_loss_weight,
+                    }
+                    if getattr(raw_model, "style_encoder", None) is not None:
+                        fwd_kwargs["style_vec"] = batch.get("style_vec")
+                        fwd_kwargs["style_cfg_drop_rate"] = args.style_cfg_drop_rate
                     out = model(
                         batch["text_tokens"],
                         batch["text_mask"],
@@ -446,8 +559,7 @@ def main() -> None:
                         batch["audio_mask"],
                         batch["loss_mask"],
                         batch["stop_labels"],
-                        cfg_drop_rate=args.cfg_drop_rate,
-                        stop_loss_weight=args.stop_loss_weight,
+                        **fwd_kwargs,
                     )
                     loss = out["loss"] / args.grad_accum
 
@@ -463,7 +575,7 @@ def main() -> None:
             micro_count += 1
 
             if accum == args.grad_accum:
-                lr = cosine_lr(step, args.warmup_steps, args.max_steps, args.lr, args.min_lr)
+                lr = cosine_lr(step, args.warmup_steps, schedule_steps, args.lr, args.min_lr)
                 for pg in optimizer.param_groups:
                     pg["lr"] = lr * pg.get("lr_mult", 1.0)
 

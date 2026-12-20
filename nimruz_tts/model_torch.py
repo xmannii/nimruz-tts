@@ -14,6 +14,7 @@ so checkpoints load and export cleanly without key remapping.
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 from pathlib import Path
@@ -26,6 +27,14 @@ import torch.nn.functional as F
 from safetensors.torch import load_file, save_file
 from torch.utils.checkpoint import checkpoint as grad_checkpoint
 
+from nimruz_tts.pashmak3 import (
+    ContinuousStyleEncoder,
+    PASHMAK3_SPECIAL_TOKENS,
+    STYLE_VECTOR_DIM,
+    build_style_vector,
+    compute_insertion_indices,
+)
+
 
 BOS_ID = 1
 AUDIO_START_ID = 101
@@ -33,6 +42,7 @@ AUDIO_END_ID = 102
 REF_AUDIO_START_ID = 103
 REF_AUDIO_END_ID = 104
 PAUSE_TOKENS = {"<p:200>": 73442, "<p:500>": 73443, "<p:900>": 73444}
+SPECIAL_TOKENS = {**PAUSE_TOKENS, **PASHMAK3_SPECIAL_TOKENS}
 
 
 def _rotate_half(x: torch.Tensor) -> torch.Tensor:
@@ -169,6 +179,22 @@ class TransformerBlock(nn.Module):
         self.input_layernorm = RMSNorm(hidden, eps=eps)
         self.post_attention_layernorm = RMSNorm(hidden, eps=eps)
 
+    @torch.no_grad()
+    def zero_init_residual(self, std: float = 0.02) -> None:
+        """Initialize block as an exact residual identity (`y = x`) with immediate step-1 gradients."""
+        for lin in (
+            self.self_attn.q_proj,
+            self.self_attn.k_proj,
+            self.self_attn.v_proj,
+            self.mlp.gate_proj,
+            self.mlp.up_proj,
+        ):
+            nn.init.normal_(lin.weight, mean=0.0, std=std)
+        nn.init.zeros_(self.self_attn.o_proj.weight)
+        nn.init.zeros_(self.mlp.down_proj.weight)
+        nn.init.ones_(self.input_layernorm.weight)
+        nn.init.ones_(self.post_attention_layernorm.weight)
+
     def forward(
         self,
         x: torch.Tensor,
@@ -176,9 +202,12 @@ class TransformerBlock(nn.Module):
         causal: bool,
         past_kv: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
     ) -> Tuple[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]:
-        h, kv = self.self_attn(self.input_layernorm(x), rope, causal, past_kv)
-        x = x + h
-        return x + self.mlp(self.post_attention_layernorm(x)), kv
+        block_dtype = self.input_layernorm.weight.dtype
+        xb = x if x.dtype == block_dtype else x.to(block_dtype)
+        h, kv = self.self_attn(self.input_layernorm(xb), rope, causal, past_kv)
+        xb = xb + h
+        xb = xb + self.mlp(self.post_attention_layernorm(xb))
+        return (xb if xb.dtype == x.dtype else xb.to(x.dtype)), kv
 
 
 class TransformerStack(nn.Module):
@@ -195,6 +224,12 @@ class TransformerStack(nn.Module):
         rope: Optional[RotaryTable] = None,
     ):
         super().__init__()
+        self.hidden = hidden
+        self.intermediate = intermediate
+        self.heads = heads
+        self.kv_heads = kv_heads
+        self.head_dim = head_dim
+        self.eps = eps
         if vocab_size > 0:
             self.embed_tokens = nn.Embedding(vocab_size, hidden)
         self.layers = nn.ModuleList(
@@ -203,6 +238,31 @@ class TransformerStack(nn.Module):
         self.norm = RMSNorm(hidden, eps=eps)
         self.rope = rope
         self.gradient_checkpointing = False
+
+    def expand_zero_init(self, extra_layers: int, mode: str = "interleave") -> List[int]:
+        """Insert `extra_layers` zero-initialized identity TransformerBlocks, returning their final indices."""
+        if extra_layers <= 0:
+            return []
+        orig_layers = len(self.layers)
+        ref_param = self.norm.weight
+        device, dtype = ref_param.device, ref_param.dtype
+        insert_indices = compute_insertion_indices(orig_layers, extra_layers, mode=mode)
+        insert_set = set(insert_indices)
+
+        old_iter = iter(list(self.layers))
+        new_list: List[nn.Module] = []
+        for idx in range(orig_layers + extra_layers):
+            if idx in insert_set:
+                blk = TransformerBlock(
+                    self.hidden, self.intermediate, self.heads, self.kv_heads, self.head_dim, self.eps
+                )
+                blk.zero_init_residual()
+                blk.to(device=device, dtype=dtype)
+                new_list.append(blk)
+            else:
+                new_list.append(next(old_iter))
+        self.layers = nn.ModuleList(new_list)
+        return insert_indices
 
     def forward(
         self,
@@ -320,6 +380,7 @@ class FlowEstimator(nn.Module):
         t: torch.Tensor,
         cond: torch.Tensor,
         dt: Optional[torch.Tensor] = None,
+        style_emb: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """Predict velocity field.
 
@@ -329,11 +390,15 @@ class FlowEstimator(nn.Module):
             t: (N,) flow time in [0, 1]
             cond: (N, P, feat_dim) previous audio patch condition
             dt: (N,) delta time (zeros for standard CFM, non-mean mode)
+            style_emb: optional (N, hidden) continuous style conditioning added to timestep embedding
         """
         dtype = x.dtype
         if dt is None:
             dt = torch.zeros_like(t)
-        t_emb = (self.time_mlp(self._sin_emb(t, dtype)) + self.delta_time_mlp(self._sin_emb(dt, dtype))).unsqueeze(1)
+        t_base = self.time_mlp(self._sin_emb(t, dtype)) + self.delta_time_mlp(self._sin_emb(dt, dtype))
+        if style_emb is not None:
+            t_base = t_base + style_emb.to(dtype)
+        t_emb = t_base.unsqueeze(1)
         cond_emb = self.cond_proj(cond)
         x_emb = self.in_proj(x)
         seq = torch.cat([mu, t_emb, cond_emb, x_emb], dim=1)
@@ -410,9 +475,79 @@ class CaramelTorchModel(nn.Module):
         self.stop_proj = nn.Linear(b["hidden_size"], b["hidden_size"], bias=True)
         self.stop_head = nn.Linear(b["hidden_size"], 2, bias=False)
 
+        p3 = cfg.get("pashmak3") or {}
+        self.expanded_base_layers: List[int] = list(p3.get("expanded_base_layers", []))
+        self.expanded_res_layers: List[int] = list(p3.get("expanded_res_layers", []))
+        if p3.get("style_encoder"):
+            sc = p3["style_encoder"]
+            self.style_encoder: Optional[ContinuousStyleEncoder] = ContinuousStyleEncoder(
+                style_dim=int(sc.get("style_dim", STYLE_VECTOR_DIM)),
+                hidden_dim=int(sc.get("hidden_dim", 256)),
+                lm_hidden=b["hidden_size"],
+                dit_hidden=cfg["flow"]["hidden_size"],
+            )
+        else:
+            self.style_encoder = None
+
     @property
     def estimator(self) -> FlowEstimator:
         return self.feat_decoder.estimator
+
+    def upgrade_to_pashmak3(
+        self,
+        extra_base_layers: int = 2,
+        extra_res_layers: int = 2,
+        enable_style_encoder: bool = True,
+        base_expand_mode: str = "interleave",
+        res_expand_mode: str = "append",
+        style_hidden_dim: int = 256,
+    ) -> Dict[str, object]:
+        """Surgically upgrade a Caramel-2 / Pashmak-2 model in-place with zero-init Pashmak-3 modules.
+
+        Must be called AFTER loading base/init Pashmak-2 weights so original layers keep their exact
+        weights and every new layer/projection starts at strict mathematical identity.
+        """
+        cfg = copy.deepcopy(self.cfg)
+        b = cfg["backbone"]
+
+        if extra_base_layers > 0:
+            self.expanded_base_layers = self.base_lm.expand_zero_init(extra_base_layers, mode=base_expand_mode)
+            b["num_layers"] = len(self.base_lm.layers)
+        if extra_res_layers > 0:
+            self.expanded_res_layers = self.residual_lm.expand_zero_init(extra_res_layers, mode=res_expand_mode)
+            b["residual_layers"] = len(self.residual_lm.layers)
+
+        if enable_style_encoder and self.style_encoder is None:
+            ref_p = self.base_lm.norm.weight
+            self.style_encoder = ContinuousStyleEncoder(
+                style_dim=STYLE_VECTOR_DIM,
+                hidden_dim=style_hidden_dim,
+                lm_hidden=b["hidden_size"],
+                dit_hidden=cfg["flow"]["hidden_size"],
+            ).to(device=ref_p.device, dtype=ref_p.dtype)
+
+        p3_meta = dict(cfg.get("pashmak3") or {})
+        p3_meta["version"] = "3.0-2a"
+        p3_meta["expanded_base_layers"] = list(self.expanded_base_layers)
+        p3_meta["expanded_res_layers"] = list(self.expanded_res_layers)
+        if self.style_encoder is not None:
+            p3_meta["style_encoder"] = {
+                "style_dim": self.style_encoder.style_dim,
+                "hidden_dim": self.style_encoder.hidden_dim,
+            }
+        cfg["pashmak3"] = p3_meta
+        self.cfg = cfg
+        return {
+            "num_layers": b["num_layers"],
+            "residual_layers": b["residual_layers"],
+            "expanded_base_layers": list(self.expanded_base_layers),
+            "expanded_res_layers": list(self.expanded_res_layers),
+            "style_encoder": self.style_encoder is not None,
+            "total_params": sum(p.numel() for p in self.parameters()),
+        }
+
+    def save_config(self, out_path: str | Path) -> None:
+        Path(out_path).write_text(json.dumps(self.cfg, indent=2) + "\n", encoding="utf-8")
 
     @classmethod
     def from_pretrained(
@@ -447,6 +582,8 @@ class CaramelTorchModel(nn.Module):
         stop_labels: torch.Tensor,
         cfg_drop_rate: float = 0.1,
         stop_loss_weight: float = 1.0,
+        style_vec: Optional[torch.Tensor] = None,
+        style_cfg_drop_rate: float = 0.2,
     ) -> Dict[str, torch.Tensor]:
         """DDP-compatible training entry point."""
         return self.compute_training_loss(
@@ -458,6 +595,8 @@ class CaramelTorchModel(nn.Module):
             stop_labels=stop_labels,
             cfg_drop_rate=cfg_drop_rate,
             stop_loss_weight=stop_loss_weight,
+            style_vec=style_vec,
+            style_cfg_drop_rate=style_cfg_drop_rate,
         )
 
     def compute_training_loss(
@@ -470,13 +609,15 @@ class CaramelTorchModel(nn.Module):
         stop_labels: torch.Tensor,
         cfg_drop_rate: float = 0.1,
         stop_loss_weight: float = 1.0,
+        style_vec: Optional[torch.Tensor] = None,
+        style_cfg_drop_rate: float = 0.2,
     ) -> Dict[str, torch.Tensor]:
-        """Exact VoxCPM2 / Caramel-2 CFM + Stop-Head training forward pass.
+        """Exact VoxCPM2 / Caramel-2 / Pashmak-3 CFM + Stop-Head training forward pass.
 
         Sequence layout along dim 1 (length T):
-            [optional ref prefix] [BOS, text..., AUDIO_START] [patch_0, ..., patch_{N-1}]
+            [optional ref prefix] [BOS, text..., AUDIO_START] [optional prev_audio...] [patch_0, ..., patch_{N-1}]
         - text_mask == 1 on text/special token slots; audio_mask == 1 on audio patch slots.
-        - loss_mask == 1 on target audio patch slots (excluding any ref-audio prefix).
+        - loss_mask == 1 on target audio patch slots (excluding ref-audio and continuation prefixes).
         - stop_labels == 1 on the final target audio patch, 0 elsewhere.
         """
         lm_dtype = self.base_lm.norm.weight.dtype
@@ -492,6 +633,31 @@ class CaramelTorchModel(nn.Module):
         feat_embed = self.enc_to_lm_proj(feat_enc.to(self.enc_to_lm_proj.weight.dtype)).to(lm_dtype)
         text_embed = self.base_lm.embed_tokens(text_tokens).to(lm_dtype)
         combined = text_mask_lm * text_embed + audio_mask_lm * feat_embed
+
+        style_dit: Optional[torch.Tensor] = None
+        if self.style_encoder is not None:
+            B, T = text_tokens.shape
+            if style_vec is None:
+                default_vec = torch.tensor(
+                    build_style_vector("normal", studio_cleanliness=1.0),
+                    device=text_tokens.device,
+                    dtype=torch.float32,
+                )
+                s_in = default_vec.unsqueeze(0).expand(B, -1)
+            else:
+                s_in = style_vec.to(device=text_tokens.device, dtype=torch.float32)
+            if style_cfg_drop_rate > 0.0 and self.training:
+                s_keep = (torch.rand(B, device=text_tokens.device) > style_cfg_drop_rate).to(s_in.dtype)
+                s_in = s_in * s_keep[:, None]
+            style_lm, style_dit = self.style_encoder(s_in)
+            # Apply style_lm strictly AFTER REF_AUDIO_END_ID so baked voice KV-caches stay style-agnostic.
+            has_ref_end = text_tokens == REF_AUDIO_END_ID
+            any_ref = has_ref_end.any(dim=1, keepdim=True)
+            after_ref = has_ref_end.to(torch.int32).cumsum(dim=1) > 0
+            post_ref = torch.where(any_ref, after_ref & (~has_ref_end), torch.ones_like(after_ref))
+            valid_pos = (text_mask + audio_mask) > 0.5
+            style_pos = (post_ref & valid_pos).to(lm_dtype).unsqueeze(-1)
+            combined = combined + style_lm.to(lm_dtype).unsqueeze(1) * style_pos
 
         enc_out, _ = self.base_lm(combined, causal=True)
         enc_q = self.fsq_layer(enc_out.to(self.fsq_layer.in_proj.weight.dtype)).to(lm_dtype)
@@ -521,9 +687,16 @@ class CaramelTorchModel(nn.Module):
             lm_dit = self.lm_to_dit_proj(lm_a.to(self.lm_to_dit_proj.weight.dtype)).to(dit_dtype)
             res_dit = self.res_to_dit_proj(res_a.to(self.res_to_dit_proj.weight.dtype)).to(dit_dtype)
             mu = torch.stack([lm_dit, res_dit], dim=1)  # (N, 2, H_dit)
+            style_dit_a: Optional[torch.Tensor] = None
+            if style_dit is not None:
+                style_dit_exp = style_dit.to(dit_dtype).unsqueeze(1).expand(text_tokens.shape[0], text_tokens.shape[1], -1)
+                style_dit_a = style_dit_exp[active]  # (N, H_dit)
+
             if cfg_drop_rate > 0.0 and self.training:
                 keep = (torch.rand(mu.shape[0], device=mu.device) > cfg_drop_rate).to(dit_dtype)
                 mu = mu * keep[:, None, None]
+                if style_dit_a is not None:
+                    style_dit_a = style_dit_a * keep[:, None]
 
             # Log-normal timestep sampling (mu=-0.4, sigma=1.0) matching VoxCPM2 UnifiedCFM
             s_t = torch.randn(x1.shape[0], device=x1.device, dtype=torch.float32) * 1.0 - 0.4
@@ -533,7 +706,7 @@ class CaramelTorchModel(nn.Module):
             y = (1.0 - t_v) * x1 + t_v * z
             v_tgt = z - x1
 
-            v_pred = self.estimator(y, mu, t, cond_a)
+            v_pred = self.estimator(y, mu, t, cond_a, style_emb=style_dit_a)
             diff_loss = F.mse_loss(v_pred.float(), v_tgt.float())
         else:
             diff_loss = torch.zeros((), device=audio_feats.device, dtype=torch.float32)

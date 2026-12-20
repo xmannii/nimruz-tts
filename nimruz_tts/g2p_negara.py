@@ -21,7 +21,7 @@ import torch
 
 from nimruz_tts.fa_pronunciation import contextual, finish_clause, join_verbs, VERBS, VOCALIZED
 from nimruz_tts.model_torch import PAUSE_TOKENS
-from nimruz_tts.textnorm import normalize_for_tts
+from nimruz_tts.textnorm import expand_structured_text, normalize_for_tts
 
 DEFAULT_NEGARA_DIR = Path(__file__).resolve().parent.parent / "weights" / "negara-g2p-v7.1"
 
@@ -56,7 +56,7 @@ _PAUSE_ALT = "|".join(re.escape(k) for k in PAUSE_TOKENS)
 # Keep product numbers with the Latin name. Other numbers (including 0.2
 # after a Persian preposition) still go through Persian number expansion.
 _PRODUCT = r"(?i:iphone|ipad|ios|android|python|windows|gpt|caramel|pashmak|rtx)\s+[0-9]+(?:\.[0-9]+)*(?![0-9A-Za-z])"
-_LATIN_WORD = rf"(?:{_PRODUCT}|[A-Za-z][A-Za-z0-9_+]*(?:[.-][A-Za-z0-9_+]+)*)"
+_LATIN_WORD = rf"(?:{_PRODUCT}|[A-Za-z](?:[A-Za-z0-9_+]|'(?=[A-Za-z]))*(?:[.-][A-Za-z0-9_+]+)*)"
 _LATIN_SPAN = rf"{_LATIN_WORD}(?:\s+{_LATIN_WORD})*"
 _PROTECTED = re.compile(rf"({_PAUSE_ALT}|{_LATIN_SPAN})")
 
@@ -68,6 +68,13 @@ _HTML_ENT_RE = re.compile(r"&(?:nbsp|amp|quot|#39|apos);")
 def normalize_mixed_text(text: str) -> str:
     """Normalize only the gaps between intact Latin spans and pause tags."""
     text = _HTML_ENT_RE.sub(" ", _HTML_TAG_RE.sub(" ", text))
+    if has_persian(text):
+        # Expand emails, symbol currencies ($19.99/month), number+units (500 Mbps, 2.5 GB),
+        # and inline math (x + y = 10) before isolating Latin spans, while keeping pause tags intact.
+        parts = []
+        for seg in re.split(rf"({_PAUSE_ALT})", text):
+            parts.append(seg if seg in PAUSE_TOKENS else expand_structured_text(seg))
+        text = "".join(parts)
     chunks = (part if i % 2 else join_verbs(normalize_for_tts(part))
               for i, part in enumerate(_PROTECTED.split(text)))
     return " ".join(filter(None, chunks))
@@ -128,7 +135,85 @@ _LATIN_LEXICON_NEGARA: Dict[str, str] = {
     "json": "jeyson", "http": "eyC ti ti pi", "https": "eyC ti ti pi es",
     "url": "yu Ar el", "ssd": "es es di", "ram": "ram", "vram": "vi ram",
     "t4": "ti CahAr", "m4": "em CahAr",
+    "config": "kAnfig", "cuda": "kudA", "js": "jey es", "ts": "ti es",
+    "py": "pAy", "yaml": "yAmel", "yml": "yAmel", "csv": "si es vi",
+    "html": "eyC ti em el", "css": "si es es", "sql": "es kiyu el",
+    "io": "Ay o", "ir": "Ay Ar", "org": "org", "com": "kAm", "net": "net",
+    "site": "sAyt", "dev": "dev", "app": "ap",
+    "friday": "frAydey", "monday": "mAndey", "tuesday": "tyuzdey",
+    "wednesday": "venzdey", "thursday": "terzdey", "saturday": "saterdey", "sunday": "sAndey",
+    "of": "Af", "to": "tu", "you're": "yur", "me": "mi", "memory": "memori",
 }
+
+_ARPA_TO_NEGARA: Dict[str, str] = {
+    "AA": "A", "AE": "a", "AH": "a", "AO": "o", "AW": "Au", "AY": "Ay",
+    "EH": "e", "ER": "er", "EY": "ey", "IH": "i", "IY": "i", "OW": "o",
+    "OY": "oy", "UH": "u", "UW": "u",
+    "B": "b", "CH": "C", "D": "d", "DH": "d", "F": "f", "G": "g",
+    "HH": "h", "JH": "j", "K": "k", "L": "l", "M": "m", "N": "n",
+    "NG": "ng", "P": "p", "R": "r", "S": "s", "SH": "S", "T": "t",
+    "TH": "t", "V": "v", "W": "v", "Y": "y", "Z": "z", "ZH": "Z",
+}
+
+_CMU_DICT_CACHE: Optional[Dict[str, List[List[str]]]] = None
+_CMU_TRIED = False
+
+
+def _get_cmudict() -> Optional[Dict[str, List[List[str]]]]:
+    global _CMU_DICT_CACHE, _CMU_TRIED
+    if not _CMU_TRIED:
+        _CMU_TRIED = True
+        try:
+            import cmudict as _cmudict
+
+            _CMU_DICT_CACHE = _cmudict.dict()
+        except Exception:
+            _CMU_DICT_CACHE = None
+    return _CMU_DICT_CACHE
+
+
+def _arpabet_to_negara(phones: Sequence[str]) -> str:
+    """Convert an ARPAbet phoneme sequence to Iranian-natural Negara 28-char ASCII."""
+    out: List[str] = []
+    n = len(phones)
+    for i, raw in enumerate(phones):
+        stress = raw[-1] if raw and raw[-1].isdigit() else ""
+        base = raw[:-1] if stress else raw
+        nxt_base = phones[i + 1].rstrip("012") if i + 1 < n else ""
+        if base == "AH" and stress == "0":
+            # Unstressed schwa before N/L/S/T inside words sounds like 'e' (example -> egzampel, latency -> leytensi)
+            out.append("e" if (i > 0 and nxt_base in {"N", "L", "S", "T", "D"}) else "a")
+        elif base == "IH" and stress == "0" and i == 0 and nxt_base in {"K", "G", "N", "M", "S"}:
+            # Word-initial unstressed 'ex-/en-/em-' -> 'e' (experience -> ekspiriyens, example -> egzampel)
+            out.append("e")
+        elif base == "IH" and stress == "0" and i == n - 2 and nxt_base in {"T", "D", "N", "S", "Z"}:
+            # Final unstressed -et/-ed/-en (budget -> bajet)
+            out.append("e")
+        else:
+            mapped = _ARPA_TO_NEGARA.get(base, "")
+            # Glide 'iy' when IY is followed by another vowel (experience -> ekspiriyens)
+            if base == "IY" and nxt_base in {"AA", "AE", "AH", "AO", "EH", "ER", "EY", "OW"}:
+                out.append("iy")
+            else:
+                out.append(mapped)
+    res = "".join(out)
+    return re.sub(r"([bcdfghjklmnpqrstvzCSZ])\1+", r"\1", res)
+
+
+def _cmudict_word_to_negara(word: str) -> Optional[str]:
+    cmu = _get_cmudict()
+    if not cmu:
+        return None
+    low = word.lower()
+    entries = cmu.get(low)
+    if entries:
+        return _arpabet_to_negara(entries[0])
+    # Try simple plural/possessive stripping if base word is in CMU (e.g. "features", "budgets")
+    if low.endswith("s") and len(low) > 3 and low[:-1] in cmu:
+        base_ph = _arpabet_to_negara(cmu[low[:-1]][0])
+        suffix = "s" if base_ph.endswith(("p", "t", "k", "f")) else "z"
+        return base_ph + suffix
+    return None
 
 _DIGRAPH_RULES: Tuple[Tuple[str, str], ...] = (
     ("tion", "Sen"),
@@ -209,13 +294,16 @@ def _latin_atom_to_negara(atom: str) -> str:
     m_alnum = re.fullmatch(r"([A-Za-z]+)([0-9]+(?:\.[0-9]+)?)", atom)
     if m_alnum:
         return f"{_latin_atom_to_negara(m_alnum.group(1))} {_number_token_to_negara(m_alnum.group(2))}"
-    # Dotted multi-part tokens like "Next.js"
+    # Dotted multi-part tokens like "config.json", "nimruz.site", "Next.js"
     if "." in atom:
-        return " ".join(_latin_atom_to_negara(p) for p in atom.split(".") if p)
+        return " dAt ".join(_latin_atom_to_negara(p) for p in atom.split(".") if p)
     # Short all-caps initialism / acronym (no vowels or <=4 uppercase letters)
     if atom.isupper() and atom.isalpha() and 2 <= len(atom) <= 5:
         if not any(v in low for v in "aeiou") or len(atom) <= 3:
             return " ".join(_LETTER_TO_NEGARA[ch] for ch in low)
+    cmu_ph = _cmudict_word_to_negara(atom)
+    if cmu_ph:
+        return cmu_ph
     return _fallback_latin_word_to_negara(atom)
 
 
@@ -267,6 +355,35 @@ def split_preserving_segments(text: str) -> List[Tuple[str, str]]:
         else:
             segments.append(("persian", stripped))
     return segments
+
+
+_PRE_LATIN_BOUNDARY_FIXES: Dict[str, Tuple[Tuple[str, ...], str]] = {
+    "روی": (("ravi", "ruy", "ru"), "ruye"),
+    "تعداد": (("tedAd",), "tedAde"),
+    "مقدار": (("meqdAr",), "meqdAre"),
+    "فایل": (("fAyl",), "fAyle"),
+    "مدل": (("model",), "modele"),
+    "نسخه": (("nosxe",), "nosxeye"),
+    "سرعت": (("sorat",), "sorate"),
+    "حجم": (("hajm",), "hajme"),
+    "کد": (("kod",), "kode"),
+    "مجوز": (("mojavvez",), "mojavveze"),
+    "عبارت": (("ebArat",), "ebArate"),
+    "بالای": (("bAlAy",), "bAlAye"),
+}
+
+
+def _repair_pre_latin_boundary(raw_persian: str, phones: str) -> str:
+    """Restore Ezafe / preposition 'ruye' on a Persian span ending right before an inline Latin token."""
+    words = aligned_words(raw_persian)
+    tokens = phones.split()
+    if not words or not tokens:
+        return phones
+    rule = _PRE_LATIN_BOUNDARY_FIXES.get(words[-1])
+    if rule and tokens[-1] in rule[0]:
+        tokens[-1] = rule[1]
+        return " ".join(tokens)
+    return phones
 
 
 def join_segments(segments: Sequence[Tuple[str, str]]) -> str:
@@ -499,9 +616,12 @@ class NegaraG2P:
         results: List[str] = []
         for segs, row_has_fa in zip(all_segments, is_persian_row):
             rebuilt = []
-            for kind, val in segs:
+            for idx, (kind, val) in enumerate(segs):
                 if kind == "persian":
-                    rebuilt.append(("persian", next(it)))
+                    ph = next(it)
+                    if idx + 1 < len(segs) and segs[idx + 1][0] == "latin":
+                        ph = _repair_pre_latin_boundary(val, ph)
+                    rebuilt.append(("persian", ph))
                 elif kind == "latin" and phonemize_latin and row_has_fa:
                     rebuilt.append(("latin", latin_to_negara_phonemes(val)))
                 else:

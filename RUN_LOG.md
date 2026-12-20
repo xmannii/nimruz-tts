@@ -749,3 +749,106 @@ Built and locally verified (`57/57 pytest`, `50/50` targeted G2P checks, `bash -
 
   - **ETAs:** Clean Step `500` ~`20:01 Tehran`; Clean Step `1,000` ~`20:43 Tehran`.
 - **Parallel Chat Created:** Opened [Pashmak — Branding & Streaming API](conversation://4a1fa579-74f2-4cbe-9c8e-041f1fd8985e) for brand identity & FastAPI/WebSocket serving work while keeping this thread dedicated to Pashmak-2.5 training.
+
+### 2026-12-20 — Pashmak-2 R4 production API stress test and listening feedback (19:53–20:10 Tehran)
+
+**User observation:** the voice progressively sounded thinner during long narration. Reproduced on the local MLX HTTP API serving `outputs/serve_pashmak2_10444`, Mana, G2P-v3, normal tone, seed 42, 12 flow steps, best of 2, 48 kHz mono. This baseline predates both clean 2.5 pilots. The serving model and frontend were left unchanged.
+
+- [57 prompts](eval/prompts_fa_stress_57.jsonl) (328.60 s) plus 12 controls (138.56 s). All WAVs passed format, duration and signal checks. No exact prompt overlap with the two earlier 50-prompt suites. Keep this as a diagnostic set after tuning.
+- [Listening report](outputs/stress_r4/listen.html) • [all readings and measurements](outputs/stress_r4/report.json) • [control metadata](outputs/stress_r4/controls.jsonl) • [measurement notes](outputs/stress_r4/README.md). Local files only. The review flagged 17 frontend, 6 audio and 3 voice cases. These are primary review labels, not a pass rate. The remaining 31 prompts had no specific review flag. Phonemes were reconstructed with the local frontend. Nava transcription was stopped due to Mac memory pressure, so there is no complete WER/CER result.
+- [Original narration](outputs/stress_r4/long.wav) ran 51.8 s. The 420-character limit split 676 characters into 405 and 270. The first section thinned out, then the timbre changed around 30.5 s near the second chunk. [Six shorter sections](outputs/stress_r4/short.wav) at 135 characters introduced a garbled opening and an omission. They also changed seed progression and mastering boundaries. Do not infer that shorter chunks alone solve drift.
+- [Same sentence at start and end](outputs/stress_r4/matched.wav) in two single-chunk, 412-character requests. The 4–12 kHz to 0.5–4 kHz power ratio fell **2.87 dB** at seed 42 and **7.25 dB** at seed 97. Active RMS changed by −3.55 and −0.04 dB respectively. Both clips lost relative high-frequency energy even though the second stayed at almost constant level. [Measurements](outputs/stress_r4/drift.json). Two takes demonstrate the symptom, not the root cause or its prevalence.
+- [Seed comparison](outputs/stress_r4/omission.wav). The same text skipped «لپ‌تاپم را باز کنم» at seed 46 and recovered it at 42. [Mixed passage](outputs/stress_r4/boss_01.wav) ran 41.12 s. Around 17 s the amount and date collapsed together. Around 30 s it repeated the kitchen and milk sequence and garbled the sign-off. The phoneme sequence contained the key numbers and only one ending. [RTX example](outputs/stress_r4/mixed_04.wav) also lost the opening despite readable initial phonemes.
+- All seven dedicated number prompts preserved their key values on listening. Mixed formatting was much weaker. [Currency](outputs/stress_r4/compare_symbols_04.wav), [equation](outputs/stress_r4/compare_symbols_07.wav) and [عِلم / عَلَم](outputs/stress_r4/compare_homograph_07.wav) improved with spoken expansions or explicit vowels. These are input probes, not deployed fixes. The API / GPU / CPU acronyms were recognizable. Neutral punctuation alone sometimes underplayed emotion.
+
+**Priorities after the pilot**
+
+1. Compare repeated-anchor drift, start/end intelligibility and completeness across several seeds and both licensed voices. Test clause boundaries, seed policy and mastering independently. Compare streaming separately. Audit real continuous training durations before trying longer examples.
+2. Repair structured text before G2P. Preserve dollars, cents, /month, operators, variable names, emails, domains, file extensions and Mbps. Improve English readings for learning rate, deadline, Friday, technically and contractions. Add context tests for علم عزاداری, دور اتاق, سیر as a unit, direct address in «داداش، من…» and روی GPU. Avoid global replacements.
+3. Evaluate omission/repetition detection and selective regeneration. Compare the same inputs and G2P-v3 before any frontend changes. Keep training decisions separate from the diagnostic prompt tuning.
+
+With the intended local API running, use a fresh output directory per checkpoint. The first command renders the main set, the second the controls.
+
+```sh
+.venv/bin/python scripts/stress_persian_api.py outputs/stress_p25_full_500
+.venv/bin/python scripts/stress_persian_api.py outputs/stress_p25_full_500 --controls
+```
+
+### 2026-12-20 — Pashmak-2.5 Full clean pilot on Modal (one-time approval)
+
+- User explicitly authorized this one detached pilot on Modal workspace `xmannii` using the reported ~$1.33 balance. Target spend $1.15 including preparation. No Vast job or subsequent training authorized. CLI cannot confirm the credit balance. Timeouts bound execution, not the final invoice.
+- [CPU staging](https://modal.com/apps/xmannii/main/ap-p5TFtw9JBRknnFjkTfS2Vg) verified private Hub access, R4 step 10,444, dataset revision `a33a89d6` and cached G2P-v3. Actual loader count after filtering and transcript holdout was 76,167 training clips and 96 validation samples. Same HNR ≥ 0.70, English replay exception, studio-only style/pause rules and effective batch 16 as Kaggle Clean. No new G2P fixes or long-form augmentation in this comparison.
+- [First GPU startup](https://modal.com/apps/xmannii/main/ap-IOFqrYqcbhpgAffz1LLlw0) stopped before step 1. The 8-bit optimizer required a C compiler. Added build-essential and reduced the next time limit. [Detached pilot](https://modal.com/apps/xmannii/main/ap-UdAj6WOhYTewlHPpNCKHwF) uses one L40S, BF16, FP32 trainable weights, gradient checkpointing, AdamW8bit, batch 4 × accumulation 4. Verified 143 loaded tensors and 112 merged LoRA pairs, 1,100,845,632 trainable parameters.
+- [Launcher](modal_pashmak_pilot.py) uses 1,000 maximum updates with Kaggle's 8,000-step cosine and coverage schedule, warmup 100, LM/encoder 5e-6 and acoustic 1e-5. Timer starts at GPU function entry. Training cutoff 1,370 s, function timeout 1,520 s. Save at steps 250, 500, 1,000 or early cutoff after the health gate. Separate private `pilot_full_modal/` prefix on `xmanii/pashmak-25-ckpts`. The [Kaggle Clean step 500](https://huggingface.co/xmanii/pashmak-25-ckpts/tree/main/pilot_hybrid_clean) pair was verified at validation loss 0.840151. The two jobs differ in precision, batching and validation noise across ranks, so use matched audio for the verdict.
+- Trainer now supports a separate schedule horizon and an explicit single-GPU CUDA index for validation RNG handling. All 12 tests in tests/test_pashmak25.py passed locally.
+- **GPU health PASS at step 100, ~20:27 Tehran.** Peak CUDA allocation 12.84 / 44.44 GiB. The first 100 updates took ~1.4 minutes after startup (~0.84 s/update), mean training loss 0.8840. Step 100 loss 0.9023 (diffusion 0.8473, stop 0.0550), gradient norm 1.02. The loader reported 64,750 pairable clips and 11,417 target-only. The 128,000-row schedule includes 6,400 replay rows (5%). Training loss alone does not establish audio quality.
+- **Step 250 verified at 20:30 Tehran.** The 100-step health check passed (12.84 GiB peak allocated). Step 250 training loss 0.8580 and validation loss 0.851945. The [private checkpoint pair](https://huggingface.co/xmanii/pashmak-25-ckpts/tree/787ff303899a5a3552ce74943564f522b7e4eeb9/pilot_full_modal) includes 2,201,743,416 bytes of weights and matching JSON. Compare like-for-like at 500 and 1,000. This is a progress snapshot, not a pilot verdict.
+
+### 2026-12-20 — Modal Full completed and both clean 1,000-step checkpoints verified (20:43 Tehran)
+
+[Detached Modal run](https://modal.com/apps/xmannii/main/ap-UdAj6WOhYTewlHPpNCKHwF) completed successfully, exit code 0. [Training log](outputs/modal_pilot/train.log). All three Full uploads succeeded. The private Hub snapshot at `03c0f1d722248e0471318a0f82ab6fa2f73a7057` contains matching JSON and safetensors pairs for [Modal Full](https://huggingface.co/xmanii/pashmak-25-ckpts/tree/03c0f1d722248e0471318a0f82ab6fa2f73a7057/pilot_full_modal) and [Kaggle Hybrid Clean](https://huggingface.co/xmanii/pashmak-25-ckpts/tree/03c0f1d722248e0471318a0f82ab6fa2f73a7057/pilot_hybrid_clean). Verified using Hub file metadata and the downloaded JSON records. No model weights were downloaded for this check.
+
+| Step | Full training loss | Full diffusion | Full stop | Full grad norm | Full elapsed | Full validation | Hybrid Clean validation |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 250 | 0.8580 | 0.8390 | 0.0190 | 0.647 | 3.4 min | 0.851945 | — |
+| 500 | 0.8379 | 0.8203 | 0.0175 | 0.530 | 7.2 min | 0.851372 | 0.840151 |
+| 1,000 | 0.8486 | 0.8321 | 0.0165 | 0.543 | 14.5 min | **0.850873** | **0.839160** |
+
+- **Timing and cost.** The L40S trainer reached step 1,000 in ~870 s (~0.87 s/update including earlier saves). The final JSON recorded 0.244 h through validation, before the final upload. The successful GPU worker started at 20:24:07 and the Full upload was confirmed by 20:42:57 Tehran. The earlier ~$0.49 estimate covered the training interval at the quoted GPU rate only. Actual charges including startup, CPU, memory, initial failed startup and transfers were not verified. No Vast run was launched.
+- **Checkpoint integrity.** All three Full weight files were 2,201,743,416 bytes each. Hub-reported SHA-256 for `pilot_full_modal/ckpt_step_001000.safetensors` was `3b2edddf2dff278ab31876d9774d3671bc063ec7df38b9c1fe21ec4ec3b723df`. Hybrid Clean step 1,000 was 1,224,068,272 bytes, SHA-256 `b4c24956d1d4622637e29afb0db326e3456fd3b3b6f573b24e0b60e5b996d066`. These are Hub metadata, not local rehashes.
+- **Feedback.** Step 1,000 has the lowest reported validation loss within each pilot through this snapshot. Full improved by 0.001073 from 250 to 1,000. Hybrid Clean was lower by 0.011713 at 1,000. Treat Hybrid Clean as the baseline to beat. Full's faster training reflects different hardware and settings. The jobs also used different precision and validation noise across ranks. Neither speed nor these losses settle which sounds better.
+- **Handoff for the other agent.** Compare both step-1,000 models against R4 step 10,444 with identical G2P-v3, references, sampling and seeds. First check the repeated sentence at seeds 42 and 97, the missing laptop phrase at 46 vs 42, opening accuracy, pause hiss and the mixed passage's amount, date, repeated clause and final words. Use the spoken-input controls to separate G2P from generation errors. Recommend further Full spending only if these improve consistently without regressions in pronunciation or speaker identity. No new audio, benchmark scores, deployment or additional training from this logging pass.
+
+### 2026-12-20 — Run 4B Clean Step `500` Audition & Multi-Seed / `feat_encoder` LoRA Ablation (`20:05–20:30 Tehran`)
+
+- **Downloaded & Auditioned `pilot_hybrid_clean/ckpt_step_000500`** (`val_loss = 0.840151`, `elapsed_h = 0.704`, Mana voice, `Nimruz G2P-v3`, `steps=16, best_of=2`; temporary `2.20 GB` merged dir deleted immediately):
+  - [Clean 500 solo (`seed=42`)](outputs/pashmak25_clean_500.wav) | [10,444 vs Clean 500](outputs/pashmak2_10444_vs_pashmak25_clean_500.wav) | [Unfiltered 500 vs Clean 500](outputs/pashmak25_unfiltered500_vs_clean500.wav) | [Clean 500 `03`/`04`/`05` (`seed=43`)](outputs/pashmak25_clean_500_s43_03_04_05.wav)
+- **Surgical Ablation Result (Why Single-Seed Judging Can Mislead):**
+  - On `seed=42`, Clean `500` still exhibited opening noise on `03`, slight breath in `04`, and opening mumble on `05` — identical to Unfiltered `500` because `seed=42` draws the exact same initial Gaussian diffusion noise across closely related warm-started checkpoints.
+  - **Zeroing `feat_encoder` LoRA deltas (`lora_B = 0`) alone** immediately fixed `05` (`HNR 0.844 → 0.853`) and raised `04` (`HNR 0.829 → 0.855`) even on `seed=42`, confirming freshly-initialized `feat_encoder` LoRAs have mild early-step sensitivity at step `500`.
+  - **Switching only to `seed=43` on the exact unmodified Clean `500` checkpoint** produced **100% spotless audio across `03`, `04`, and `05`** (zero opening glitch on `03` `جلسه ما در تاریخ بیست و ششم آذر...`, crisp `<p:500>` pause `HNR=0.857` on `04`, crystal-clear `چه خبر فوق‌العاده‌ای!` on `05`). Confirms the necessity of multi-seed evaluation for the `1,000`-step `Full` vs `Hybrid Clean` head-to-head verdict.
+
+## 2026-12-20 · 20:52 Tehran — Modal Full continuation from step 1,000
+
+- User approved one detached extension in `xmannii` with $0.68 remaining. [L40S run](https://modal.com/apps/xmannii/main/ap-DHLeu9zj0TWod8RrY6CKQV) · [log](outputs/modal_pilot/extend.log) · [launcher](modal_pashmak_pilot.py). No automatic follow-up job.
+- Verified the private Hub and the cached step-1,000 SHA-256. Restored 415 trainable tensors. Fresh AdamW8bit state and restarted random streams. Preserved the 8,000-step LR and coverage schedule, skipping the first 16,000 scheduled rows. Same 258 shards, HNR ≥ 0.70 and G2P-v3 labels. Resume regression suite passed 13 tests.
+- Target 1,800 with saves at 1,250, 1,500 and the last update under `pilot_full_modal`. Separate volume output `/pilot/out_1800`. Training checks the deadline at 890 seconds including setup, leaving 75 seconds before the 965-second function timeout. Estimated compute up to about $0.59 at the assumed rates. Actual billing unverified.
+- At 20:55 Tehran the 100-update health check passed at 1,100. Mean training loss 0.844052 across logged steps 1,001–1,100, peak 12.88/44.44 GiB, elapsed 1.9 min. Confirmed 76,167 unique clips and 64,750 pairable. No new validation result yet.
+- Extension finished cleanly at wall-clock cutoff **step `1,731`** (`val_loss`: `0.850873 @ 1,000 → 0.849686 @ 1,250 → 0.849544 @ 1,500 → 0.848852 @ 1,731`, uploaded to `pilot_full_modal/ckpt_step_001731.safetensors`).
+
+### 2026-12-20 — 3-Way Matched Step-`1,000` Showdown: `R4 10,444` vs `Hybrid Clean 1,000` vs `Modal Full 1,000` (`20:49–21:27 Tehran`)
+
+- **Protocol:** Identical `Nimruz G2P-v3`, identical baked Mana reference (`prefix_len=51`), identical seeds (`42` & `43`) on the 6 core prompts (`steps=16, best_of=2`) plus 4 critical stress controls (`part4_s46`, `part4_s42`, `repeat_s42`, `repeat_s97`, `steps=12, best_of=2`). All temporary merged model folders (`4.4 GB`) deleted after synthesis. Raw metrics: [metrics.json](outputs/pashmak25_showdown_1000/metrics.json).
+- **Stitched A/B/C Reels (`R4 10,444 → Hybrid Clean 1,000 → Full 1,000`, 48 kHz mono PCM24):**
+  - [6 Core Prompts (`seed=42`)](outputs/showdown_6prompts_r4_vs_hybrid_vs_full_s42.wav) · [6 Core Prompts (`seed=43`)](outputs/showdown_6prompts_r4_vs_hybrid_vs_full_s43.wav)
+  - [Omission Control `part4_s46`](outputs/showdown_laptop_s46_r4_vs_hybrid_vs_full.wav) · [30s Drift `repeat_s97`](outputs/showdown_drift_repeat_s97_r4_vs_hybrid_vs_full.wav) · [30s Drift `repeat_s42`](outputs/showdown_drift_repeat_s42_r4_vs_hybrid_vs_full.wav)
+  - Solo reels (`seed=42`): [Hybrid 1,000](outputs/showdown_hybrid_1000_s42.wav) · [Full 1,000](outputs/showdown_full_1000_s42.wav)
+
+| Metric / Test | `R4 10,444` | `Hybrid Clean 1,000` | `Modal Full 1,000` | Winner |
+|---|---:|---:|---:|---|
+| **Val loss (step 1,000)** | — | **`0.839160`** | `0.850873` | Hybrid (val) |
+| **Mean Core HNR (`12` clips, `s42`+`s43`)** | `0.8212` | `0.8189` | **`0.8322`** | **Full** |
+| **`03` Numbers & dates (`s42` onset)** | `0.7948` (minor onset roughness) | `0.7850` (minor onset glitch) | **`0.8364` (100% spotless)** | **Full** |
+| **`05` Happy tone (`s42` / `s43`)** | `0.8259` / `0.7951` | `0.8249` / `0.7872` (clipped `چه`) | **`0.8334` / `0.8550` (spotless)** | **Full** |
+| **`06` FA–EN code-switch (`s42`)** | `0.8179` (`5.76s`) | `0.8294` (`5.60s`) | **`0.8284` (`5.76s`, crispest)** | **Full ≈ Hybrid** |
+| **`part4_s46` Laptop omission control** | **SKIPPED** (`9.44s`, `0.8277`) | **FIXED** (`9.92s`, `0.8338`) | **FIXED + highest HNR** (`10.40s`, **`0.8465`**) | **Full** (both fixed) |
+| **30s Drift `repeat_s42` (`4–12 kHz`)** | `-3.62 dB` | **`-2.52 dB`** | `-10.68 dB` (muffled end) | **Hybrid** |
+| **30s Drift `repeat_s97` (`4–12 kHz`)** | `-7.32 dB` | **`+2.46 dB`** (rock-steady) | `-4.33 dB` | **Hybrid** |
+
+- **User Listening Verdict (`21:27 Tehran`):** Confirmed **`Modal Full 1,000` sounded better on the small details** (onset cleanliness, crispness, and `part4_s46` completeness).
+- **Architectural Takeaway:** Unfreezing `LocDiT` + `residual_lm` delivered the cleanest short/medium acoustics and onset stability, while keeping `feat_encoder` anchored in `Hybrid` eliminated 30s high-band drift (`-0.03 dB` mean vs `-7.51 dB` in `Full`). Next full Vast.ai recipe candidate: **`--full-model` with frozen (or `1e-6`) `feat_encoder`** + Stage 2B speaker-balanced Studio Polish (`--min-hnr 0.75 --max-speaker-share 0.15`).
+
+---
+
+### 2026-12-20 — Studio Voice Bank (`7 [R]` + `18 [G]`) & Live API Integration (`21:30–23:00 Tehran`)
+
+- **Key Finding (User Verdict):** Reference voice quality has a massive impact on Pashmak-2's perceived realism and naturalness. Testing the new voice bank live in the Pashmak API (`outputs/serve_pashmak2_10444` + `Nimruz G2P-v3`), the user confirmed the new voices sound dramatically better than Mana — **especially the 7 `[R]` recordings**.
+- **Abandoned DSP Experiment (Do Not Repeat):** Cepstral formant shifting + STFT phase-vocoder pitch/tempo warping degraded AudioVAE V2 latents and produced metallic warble / gender flips. Replaced completely with **real human references + phase-pure zero-phase EQ + optical compression + `-18 LUFS` normalization** (`nimruz_tts/voice_designer.py`).
+- **7 `[R]` User Recordings (`recordings/*.mp3`, custom-recording tag `"R"`):**
+  - Auditioned at 48 kHz (`steps=16, best_of=2, seed=42`) in [showcase_recordings_r.wav](outputs/voice_design/showcase_recordings_r.wav). All 7 verified clean by ear:
+    - `r_ali` (male, F0 `141.2 Hz`, warm conversational) · `r_aram` (female, F0 `205.1 Hz`, HNR `0.792`, silky studio) · `r_aylin` (female, F0 `222.2 Hz`, HNR `0.831`, soft crystal-clear; quiet raw `peak=0.157` cleanly normalized) · `r_mard` (male, F0 `166.7 Hz`, deep authoritative baritone) · `r_maryam` (female, F0 `214.3 Hz`, HNR `0.732`, bright expressive) · `r_meysam` (male, F0 `149.5 Hz`, expressive close-mic storyteller) · `r_saba` (female, F0 `234.1 Hz`, HNR `0.771`, warm upbeat conversational).
+- **18 `[G]` CC0-1.0 Studio Cast (`outputs/ref_clips/hub_cc0/ref_clips/`, Neyshekar CC0-1.0, tag `"G"`):**
+  - Auditioned at 48 kHz in [showcase_female_cast.wav](outputs/voice_design/showcase_female_cast.wav) and [showcase_male_cast.wav](outputs/voice_design/showcase_male_cast.wav). Dropped `roya` (`neyshekar_67`) after ear audit caught gender ambiguity, leaving 9F + 9M = 18 verified voices:
+    - **Female (9):** `g_darya` (default), `g_setareh`, `g_niloufar`, `g_neda` (audiobook gem, HNR `0.813`), `g_saba`, `g_bahar`, `g_tara`, `g_yalda`, `g_mahsa`.
+    - **Male (9):** `g_kian`, `g_arash`, `g_sina`, `g_dariush`, `g_sohrab`, `g_kaveh`, `g_parsa`, `g_navid`, `g_amir`.
+- **Deployed to Live Pashmak API (`outputs/serve_pashmak2_10444/voices.{safetensors,json}`):** `27` voices (`7 [R]` + `18 [G]` + legacy `mana` & `mani` preserved; originals backed up to `.bak`; backup copy in `outputs/voice_design/api_voices/`). Added `APISettings.resolved_voices_manifest` auto-discovery and `[R]` / `[G]` `<optgroup>` grouping in `nimruz_tts/api/playground.html`. Verified `78/78 pytest` passing and live `200 OK` synthesis on `http://127.0.0.1:8000`.

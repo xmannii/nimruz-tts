@@ -30,6 +30,12 @@ from nimruz_tts.model_torch import (
     PAUSE_TOKENS,
     REF_AUDIO_END_ID,
     REF_AUDIO_START_ID,
+    SPECIAL_TOKENS,
+)
+from nimruz_tts.pashmak3 import (
+    compute_corpus_prosody_stats,
+    extract_training_style_vector,
+    format_hybrid_text,
 )
 
 CARAMEL_STYLES = {
@@ -41,6 +47,7 @@ CARAMEL_STYLES = {
     "shout": "shouting loudly, projecting the voice over a long distance",
 }
 PAUSE_RE = re.compile("(" + "|".join(map(re.escape, PAUSE_TOKENS)) + ")")
+SPECIAL_RE = re.compile("(" + "|".join(map(re.escape, SPECIAL_TOKENS)) + ")")
 # 1 patch = 160 ms at 6.25 Hz
 PAUSE_PATCH_COUNTS = {"<p:200>": 1, "<p:500>": 3, "<p:900>": 6}
 
@@ -120,9 +127,9 @@ class CaramelTextTokenizer:
     def encode(self, text: str) -> List[int]:
         text = re.sub(r"\s+", " ", text.strip())
         ids = [BOS_ID]
-        for chunk in PAUSE_RE.split(text):
-            if chunk in PAUSE_TOKENS:
-                ids.append(PAUSE_TOKENS[chunk])
+        for chunk in SPECIAL_RE.split(text):
+            if chunk in SPECIAL_TOKENS:
+                ids.append(SPECIAL_TOKENS[chunk])
             elif chunk.strip():
                 enc = self._tok.encode(chunk.strip(), add_special_tokens=False)
                 ids.extend(enc.ids if hasattr(enc, "ids") else list(enc))
@@ -251,9 +258,13 @@ class CaramelLatentDataset(Dataset):
         min_hnr: float = 0.0,
         exclude_sources: Optional[Iterable[str]] = None,
         max_speaker_share: float = 0.0,
+        continuation_prob: float = 0.0,
+        max_prev_patches: int = 48,
+        phoneme_drop_prob: float = 0.0,
+        include_style_vec: bool = False,
     ):
-        if text_mode not in ("persian", "phoneme"):
-            raise ValueError(f"Unsupported text_mode={text_mode!r}; expected 'persian' or 'phoneme'.")
+        if text_mode not in ("persian", "phoneme", "hybrid"):
+            raise ValueError(f"Unsupported text_mode={text_mode!r}; expected 'persian', 'phoneme', or 'hybrid'.")
         self.data_dir = Path(data_dir)
         self.tokenizer = CaramelTextTokenizer(tokenizer_path)
         self.ref_audio_prob = ref_audio_prob
@@ -261,15 +272,20 @@ class CaramelLatentDataset(Dataset):
         self.max_ref_patches = max_ref_patches
         self.max_total_len = max_total_len
         self.text_mode = text_mode
+        self.continuation_prob = float(continuation_prob)
+        self.max_prev_patches = int(max_prev_patches)
+        self.phoneme_drop_prob = float(phoneme_drop_prob)
+        self.include_style_vec = bool(include_style_vec)
+        self.corpus_prosody_stats: Optional[Dict[str, Tuple[float, float]]] = None
         self.rng = random.Random(seed)
         self.phoneme_map: Dict[str, str] = {}
         hashes = {}
         excluded = set()
-        if self.text_mode == "phoneme":
+        if self.text_mode in ("phoneme", "hybrid"):
             pm_path = Path(phoneme_map_path) if phoneme_map_path is not None else (self.data_dir / "phonemes_negara_v71_r4.jsonl")
             if not pm_path.exists():
                 raise FileNotFoundError(
-                    f"text_mode='phoneme' requires phoneme sidecar JSONL at {pm_path}. "
+                    f"text_mode={self.text_mode!r} requires phoneme sidecar JSONL at {pm_path}. "
                     "Generate it with `python -m data.phonemize_manifests --data-dir <dir>`."
                 )
             with pm_path.open(encoding="utf-8") as f:
@@ -322,7 +338,7 @@ class CaramelLatentDataset(Dataset):
                     self.by_speaker[key].append(idx)
 
         counts = Counter(row["source"] for row in self.items)
-        if self.text_mode == "phoneme":
+        if self.text_mode in ("phoneme", "hybrid"):
             fa_items = [r for r in self.items if r.get("source") != "caramel2_replay" and r.get("lang", "fa") != "en"]
             if fa_items:
                 covered = sum(1 for r in fa_items if r["id"] in self.phoneme_map)
@@ -334,13 +350,17 @@ class CaramelLatentDataset(Dataset):
                     raise ValueError(
                         f"Incomplete phoneme sidecar coverage: {covered}/{len(fa_items)} ({covered / len(fa_items):.1%}) Persian clips matched."
                     )
+        if self.include_style_vec:
+            self.corpus_prosody_stats = compute_corpus_prosody_stats(self.items)
         self.validation_samples = []
         if validation_per_source:
             selected, held_text = validation_indices(self.items, validation_per_source, schedule_seed)
             self.index_map = selected
             self.ref_audio_prob = self.pause_splice_prob = 0.0
+            self.continuation_prob = self.phoneme_drop_prob = 0.0
             self.validation_samples = [self[i] for i in range(len(selected))]
             self.ref_audio_prob, self.pause_splice_prob = ref_audio_prob, pause_splice_prob
+            self.continuation_prob, self.phoneme_drop_prob = float(continuation_prob), float(phoneme_drop_prob)
             self.items = [r for r in self.items if r["text"].strip() not in held_text]
             self.by_speaker.clear()
             for idx, row in enumerate(self.items):
@@ -403,29 +423,117 @@ class CaramelLatentDataset(Dataset):
         cands = [i for i in pool if _valid(i)]
         return self.rng.choice(cands) if cands else None
 
+    def _pick_continuation_prev(self, idx: int) -> Optional[int]:
+        """Pick a same-speaker previous clip for rolling audio-continuation training.
+
+        Prefers a clip from the same speaker (and same recording_id when available) that fits
+        within `max_prev_patches` so teacher-forced continuation mirrors real multi-chunk synthesis.
+        """
+        key = speaker_key(self.items[idx])
+        if key is None:
+            return None
+        pool = self.by_speaker[key]
+        if len(pool) <= 1:
+            return None
+        cur_item = self.items[idx]
+        cur_lang = cur_item.get("lang", "fa")
+        cur_rec = str(cur_item.get("recording_id") or "").strip()
+
+        same_rec: List[int] = []
+        any_valid: List[int] = []
+        # Sample a small subset when speaker pool is huge (e.g. Mana) to keep __getitem__ O(1)
+        candidates = pool if len(pool) <= 24 else self.rng.sample(pool, 24)
+        for cand in candidates:
+            if cand == idx:
+                continue
+            other = self.items[cand]
+            if other.get("lang", "fa") != cur_lang:
+                continue
+            if int(other["latents"].shape[0]) > self.max_prev_patches:
+                continue
+            any_valid.append(cand)
+            if cur_rec and str(other.get("recording_id") or "").strip() == cur_rec:
+                same_rec.append(cand)
+        if same_rec:
+            return self.rng.choice(same_rec)
+        return self.rng.choice(any_valid) if any_valid else None
+
+    def _is_english_item(self, item: dict) -> bool:
+        return item.get("source") == "caramel2_replay" or item.get("lang", "fa") == "en"
+
+    def _resolve_raw_and_phon(self, item: dict) -> Tuple[str, Optional[str], bool]:
+        is_en = self._is_english_item(item)
+        raw = item["text"]
+        if is_en:
+            return raw, None, True
+        return raw, self.phoneme_map.get(item["id"]), False
+
     def _resolve_text(self, item: dict) -> str:
+        if self.text_mode == "hybrid":
+            raw, ph, is_en = self._resolve_raw_and_phon(item)
+            return format_hybrid_text(
+                raw,
+                ph,
+                is_english=is_en,
+                phon_drop_prob=self.phoneme_drop_prob,
+                rng=self.rng,
+            )
         if self.text_mode == "phoneme":
-            if item.get("source") != "caramel2_replay" and item.get("lang", "fa") != "en":
+            if not self._is_english_item(item):
                 ph = self.phoneme_map.get(item["id"])
                 if ph:
                     return ph
             return item["text"]
         return _mix_harakat(item["text"], item.get("text_harakat", ""), self.rng)
 
+    def _resolve_pair_text(self, first: dict, second: dict, sep: str = " ") -> str:
+        """Format two sequential utterances (pause-splice or rolling continuation) cleanly."""
+        if self.text_mode == "hybrid":
+            r1, p1, e1 = self._resolve_raw_and_phon(first)
+            r2, p2, e2 = self._resolve_raw_and_phon(second)
+            raw_comb = f"{r1.strip()}{sep}{r2.strip()}"
+            if e1 and e2:
+                return raw_comb
+            ph1 = p1 if p1 is not None else r1
+            ph2 = p2 if p2 is not None else r2
+            ph_comb = f"{ph1.strip()}{sep}{ph2.strip()}"
+            return format_hybrid_text(
+                raw_comb,
+                ph_comb,
+                is_english=False,
+                phon_drop_prob=self.phoneme_drop_prob,
+                rng=self.rng,
+            )
+        return f"{self._resolve_text(first)}{sep}{self._resolve_text(second)}"
+
     def __getitem__(self, pos: int) -> Dict[str, torch.Tensor]:
         idx = self.index_map[pos]
         item = self.items[idx]
         spliced_idx = None
+        prev_idx = None
+        prev_patches: Optional[torch.Tensor] = None
         style = resolve_clean_style(item)
         text = self._resolve_text(item)
         latents = item["latents"]  # (T_p, 4, 64) float16
 
-        # Optional same-speaker <p:200/500/900> pause splicing in latent space (studio-clean clips only)
+        # Option A: Rolling audio-continuation prefix (prev_text + curr_text, prev_patches with loss_mask=0)
+        if self.continuation_prob > 0.0 and self.rng.random() < self.continuation_prob:
+            cand_prev = self._pick_continuation_prev(idx)
+            if cand_prev is not None:
+                prev_item = self.items[cand_prev]
+                p_lat = prev_item["latents"]
+                if p_lat.shape[0] + latents.shape[0] <= 150:
+                    prev_idx = cand_prev
+                    prev_patches = p_lat
+                    text = self._resolve_pair_text(prev_item, item, sep=" ")
+
+        # Option B: Same-speaker <p:200/500/900> pause splicing in latent space (when not continuation)
         if (
-            self.pause_splice_prob > 0
+            prev_patches is None
+            and self.pause_splice_prob > 0
             and can_pause_splice(item)
             and self.rng.random() < self.pause_splice_prob
-            and "<p:" not in text
+            and "<p:" not in item["text"]
         ):
             other_idx = self._pick_same_speaker_other(idx)
             if other_idx is not None:
@@ -433,9 +541,8 @@ class CaramelLatentDataset(Dataset):
                 if other.get("lang", "fa") == item.get("lang", "fa") and can_pause_splice(other):
                     tag = self.rng.choice(tuple(PAUSE_PATCH_COUNTS.keys()))
                     n_sil = PAUSE_PATCH_COUNTS[tag]
-                    other_text = self._resolve_text(other)
                     if latents.shape[0] + n_sil + other["latents"].shape[0] <= 140:
-                        text = f"{text} {tag} {other_text}"
+                        text = self._resolve_pair_text(item, other, sep=f" {tag} ")
                         sil = self.silence_patch.repeat(n_sil, 1, 1)
                         latents = torch.cat([latents, sil, other["latents"]], dim=0)
                         spliced_idx = other_idx
@@ -446,9 +553,10 @@ class CaramelLatentDataset(Dataset):
         text_ids = self.tokenizer.encode(prompt_text) + [AUDIO_START_ID]
 
         # Optional reference speaker audio prefix [103, ref_patches, 104] (loss_mask = 0)
+        exclude_other = prev_idx if prev_idx is not None else spliced_idx
         ref_patches = None
         if self.ref_audio_prob > 0 and self.rng.random() < self.ref_audio_prob:
-            ref_idx = self._pick_same_speaker_other(idx, spliced_idx)
+            ref_idx = self._pick_same_speaker_other(idx, exclude_other)
             if ref_idx is not None:
                 rp = self.items[ref_idx]["latents"]
                 if rp.shape[0] > self.max_ref_patches:
@@ -458,14 +566,23 @@ class CaramelLatentDataset(Dataset):
 
         # Assemble unified sequence tensors
         n_tgt = latents.shape[0]
+        n_prev = prev_patches.shape[0] if prev_patches is not None else 0
         n_txt = len(text_ids)
         n_ref = (ref_patches.shape[0] + 2) if ref_patches is not None else 0
-        total_len = n_ref + n_txt + n_tgt
+        total_len = n_ref + n_txt + n_prev + n_tgt
 
-        # If too long, drop ref prefix first
+        # If too long, drop ref prefix first; if still too long, fall back to single-utterance target
         if total_len > self.max_total_len and ref_patches is not None:
             ref_patches = None
             n_ref = 0
+            total_len = n_txt + n_prev + n_tgt
+        if total_len > self.max_total_len and prev_patches is not None:
+            prev_patches = None
+            n_prev = 0
+            text = self._resolve_text(item)
+            prompt_text = f"({style_desc}){text}" if style_desc else text
+            text_ids = self.tokenizer.encode(prompt_text) + [AUDIO_START_ID]
+            n_txt = len(text_ids)
             total_len = n_txt + n_tgt
 
         tokens = torch.zeros(total_len, dtype=torch.long)
@@ -492,12 +609,18 @@ class CaramelLatentDataset(Dataset):
         text_mask[cur : cur + n_txt] = 1.0
         cur += n_txt
 
+        if prev_patches is not None:
+            audio_feats[cur : cur + n_prev] = prev_patches
+            audio_mask[cur : cur + n_prev] = 1.0
+            # Continuation prefix is teacher-forced context only (loss_mask=0, stop_labels=0)
+            cur += n_prev
+
         audio_feats[cur : cur + n_tgt] = latents
         audio_mask[cur : cur + n_tgt] = 1.0
         loss_mask[cur : cur + n_tgt] = 1.0
         stop_labels[cur + n_tgt - 1] = 1
 
-        return {
+        sample: Dict[str, torch.Tensor] = {
             "text_tokens": tokens,
             "text_mask": text_mask,
             "audio_feats": audio_feats,
@@ -505,6 +628,10 @@ class CaramelLatentDataset(Dataset):
             "loss_mask": loss_mask,
             "stop_labels": stop_labels,
         }
+        if self.include_style_vec:
+            s_vec = extract_training_style_vector(item, style_name=style, corpus_stats=self.corpus_prosody_stats)
+            sample["style_vec"] = torch.tensor(s_vec, dtype=torch.float32)
+        return sample
 
 
 def collate_caramel_batch(batch: List[Dict[str, torch.Tensor]]) -> Dict[str, torch.Tensor]:
@@ -526,7 +653,7 @@ def collate_caramel_batch(batch: List[Dict[str, torch.Tensor]]) -> Dict[str, tor
         loss_mask[i, :t] = b["loss_mask"]
         stop_labels[i, :t] = b["stop_labels"]
 
-    return {
+    out: Dict[str, torch.Tensor] = {
         "text_tokens": text_tokens,
         "text_mask": text_mask,
         "audio_feats": audio_feats,
@@ -534,3 +661,6 @@ def collate_caramel_batch(batch: List[Dict[str, torch.Tensor]]) -> Dict[str, tor
         "loss_mask": loss_mask,
         "stop_labels": stop_labels,
     }
+    if "style_vec" in batch[0]:
+        out["style_vec"] = torch.stack([b["style_vec"] for b in batch], dim=0)
+    return out

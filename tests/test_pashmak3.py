@@ -1,0 +1,401 @@
+"""Unit & integration tests for Pashmak-3 (Caramel-2-Plus Option 2A) architecture, dataset, and export."""
+
+from __future__ import annotations
+
+import json
+import random
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+from safetensors.torch import save_file
+
+from data.phonemize_manifests import fingerprint
+from nimruz_tts.api.backends.base import CaramelTokenizer
+from nimruz_tts.lora import (
+    LoRALinear,
+    apply_caramel_hybrid_lora,
+    extract_trainable_state_dict,
+    merge_caramel_lora,
+)
+from nimruz_tts.model_torch import (
+    AUDIO_START_ID,
+    BOS_ID,
+    CaramelTorchModel,
+    REF_AUDIO_END_ID,
+    REF_AUDIO_START_ID,
+)
+from nimruz_tts.pashmak3 import (
+    HYBRID_EN_END_ID,
+    HYBRID_EN_START_ID,
+    HYBRID_PHON_END_ID,
+    HYBRID_PHON_MASK_ID,
+    HYBRID_PHON_START_ID,
+    HYBRID_TEXT_END_ID,
+    HYBRID_TEXT_START_ID,
+    STYLE_VECTOR_DIM,
+    build_style_vector,
+    compute_studio_cleanliness,
+    format_hybrid_text,
+)
+from train.dataset import CaramelLatentDataset, CaramelTextTokenizer, collate_caramel_batch
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+TOK_PATH = REPO_ROOT / "weights" / "caramel-2" / "tokenizer.json"
+
+
+def _tiny_cfg() -> dict:
+    return {
+        "model": "caramel-2",
+        "sample_rate": 48000,
+        "patch_size": 4,
+        "feat_dim": 64,
+        "max_length": 256,
+        "fsq_dim": 16,
+        "fsq_scale": 9,
+        "backbone": {
+            "vocab_size": 73448,
+            "hidden_size": 64,
+            "intermediate_size": 128,
+            "num_layers": 2,
+            "num_heads": 4,
+            "num_kv_heads": 2,
+            "head_dim": 16,
+            "rms_eps": 1e-5,
+            "rope_theta": 10000,
+            "max_pos": 1024,
+            "rope_orig_max_pos": 1024,
+            "rope_short_factor": [1.0] * 8,
+            "rope_long_factor": [1.0] * 8,
+            "residual_layers": 1,
+            "residual_no_rope": True,
+        },
+        "encoder": {
+            "hidden_size": 32,
+            "intermediate_size": 64,
+            "num_layers": 1,
+            "num_heads": 2,
+            "head_dim": 16,
+        },
+        "flow": {
+            "hidden_size": 32,
+            "intermediate_size": 64,
+            "num_layers": 1,
+            "num_heads": 2,
+            "head_dim": 16,
+        },
+        "vocoder_rates": [8, 6, 5, 2, 2, 2],
+    }
+
+
+def _dummy_batch(B: int = 2, n_ref: int = 3, n_txt: int = 5, n_tgt: int = 4) -> dict[str, torch.Tensor]:
+    T = (n_ref + 2) + n_txt + n_tgt
+    tokens = torch.zeros((B, T), dtype=torch.long)
+    text_mask = torch.zeros((B, T), dtype=torch.float32)
+    audio_mask = torch.zeros((B, T), dtype=torch.float32)
+    loss_mask = torch.zeros((B, T), dtype=torch.float32)
+    stop_labels = torch.zeros((B, T), dtype=torch.long)
+    torch.manual_seed(123)
+    audio_feats = torch.randn((B, T, 4, 64), dtype=torch.float32) * 0.25
+
+    cur = 0
+    tokens[:, cur] = REF_AUDIO_START_ID
+    text_mask[:, cur] = 1.0
+    cur += 1
+    audio_mask[:, cur : cur + n_ref] = 1.0
+    cur += n_ref
+    tokens[:, cur] = REF_AUDIO_END_ID
+    text_mask[:, cur] = 1.0
+    cur += 1
+
+    tokens[:, cur] = BOS_ID
+    tokens[:, cur + 1 : cur + n_txt - 1] = torch.randint(1000, 5000, (B, n_txt - 2))
+    tokens[:, cur + n_txt - 1] = AUDIO_START_ID
+    text_mask[:, cur : cur + n_txt] = 1.0
+    cur += n_txt
+
+    audio_mask[:, cur : cur + n_tgt] = 1.0
+    loss_mask[:, cur : cur + n_tgt] = 1.0
+    stop_labels[:, cur + n_tgt - 1] = 1
+
+    style_vec = torch.tensor(
+        [
+            build_style_vector("happy", speaking_rate=0.3, energy=0.5, expressiveness=0.4, studio_cleanliness=1.0),
+            build_style_vector("serious", speaking_rate=-0.4, energy=-0.2, expressiveness=-0.3, studio_cleanliness=0.6),
+        ][:B],
+        dtype=torch.float32,
+    )
+    return {
+        "text_tokens": tokens,
+        "text_mask": text_mask,
+        "audio_feats": audio_feats,
+        "audio_mask": audio_mask,
+        "loss_mask": loss_mask,
+        "stop_labels": stop_labels,
+        "style_vec": style_vec,
+    }
+
+
+def test_pashmak3_zero_init_step0_exact_parity():
+    """Upgrading Caramel-2 -> Pashmak-3 (expanded base/residual + StyleEncoder) must match step-0 loss exactly."""
+    torch.manual_seed(7)
+    model = CaramelTorchModel(_tiny_cfg()).eval()
+    batch = _dummy_batch()
+
+    with torch.no_grad():
+        torch.manual_seed(999)
+        base_out = model.compute_training_loss(
+            batch["text_tokens"],
+            batch["text_mask"],
+            batch["audio_feats"],
+            batch["audio_mask"],
+            batch["loss_mask"],
+            batch["stop_labels"],
+            cfg_drop_rate=0.0,
+        )
+
+    info = model.upgrade_to_pashmak3(extra_base_layers=2, extra_res_layers=2, enable_style_encoder=True, style_hidden_dim=32)
+    assert info["num_layers"] == 4
+    assert info["residual_layers"] == 3
+    assert len(model.base_lm.layers) == 4
+    assert len(model.residual_lm.layers) == 3
+    assert model.style_encoder is not None
+
+    with torch.no_grad():
+        torch.manual_seed(999)
+        p3_out = model.compute_training_loss(
+            batch["text_tokens"],
+            batch["text_mask"],
+            batch["audio_feats"],
+            batch["audio_mask"],
+            batch["loss_mask"],
+            batch["stop_labels"],
+            cfg_drop_rate=0.0,
+            style_vec=batch["style_vec"],
+            style_cfg_drop_rate=0.0,
+        )
+
+    assert abs(float(base_out["loss"]) - float(p3_out["loss"])) < 1e-5
+    assert abs(float(base_out["diff_loss"]) - float(p3_out["diff_loss"])) < 1e-5
+    assert abs(float(base_out["stop_loss"]) - float(p3_out["stop_loss"])) < 1e-5
+
+
+def test_pashmak3_mixed_dtype_lora_and_gradient_flow():
+    """Verify frozen bf16 + trainable fp32 works cleanly and every new Pashmak-3 parameter wakes up with finite grads."""
+    torch.manual_seed(11)
+    model = CaramelTorchModel(_tiny_cfg()).to(dtype=torch.bfloat16)
+    model.upgrade_to_pashmak3(extra_base_layers=2, extra_res_layers=2, enable_style_encoder=True, style_hidden_dim=32)
+
+    stats = apply_caramel_hybrid_lora(model, r=8, alpha=8.0, dropout=0.0, trainable_dtype=torch.float32)
+    assert stats["expanded_base_layers"] == 2
+    assert stats["expanded_res_layers"] == 2
+    assert stats["has_style_encoder"] == 1
+
+    # Expanded blocks must be directly trainable (NOT LoRA-wrapped), while original blocks ARE LoRA-wrapped
+    for idx in model.expanded_base_layers:
+        blk = model.base_lm.layers[idx]
+        assert not isinstance(blk.self_attn.o_proj, LoRALinear)
+        assert blk.self_attn.o_proj.weight.requires_grad
+        assert blk.self_attn.o_proj.weight.dtype == torch.float32
+    orig_base_idx = [i for i in range(len(model.base_lm.layers)) if i not in model.expanded_base_layers][0]
+    assert isinstance(model.base_lm.layers[orig_base_idx].self_attn.q_proj, LoRALinear)
+
+    opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=1e-2)
+    batch = _dummy_batch()
+    model.train()
+
+    # Step 1: every trainable param must get a non-None finite grad (DDP find_unused_parameters=False safe!)
+    out1 = model(**batch, cfg_drop_rate=0.0, style_cfg_drop_rate=0.0)
+    out1["loss"].backward()
+    for name, p in model.named_parameters():
+        if p.requires_grad:
+            assert p.grad is not None, f"Missing grad on step 1 for {name}"
+            assert torch.isfinite(p.grad).all(), f"Nonfinite grad on step 1 for {name}"
+    assert model.style_encoder is not None
+    assert model.style_encoder.to_lm.weight.grad.abs().sum() > 0
+    assert model.style_encoder.to_dit.weight.grad.abs().sum() > 0
+    for idx in model.expanded_base_layers:
+        assert model.base_lm.layers[idx].self_attn.o_proj.weight.grad.abs().sum() > 0
+        assert model.base_lm.layers[idx].mlp.down_proj.weight.grad.abs().sum() > 0
+    opt.step()
+    opt.zero_grad()
+
+    # Step 2: once zero-init projections step away from 0, inner layers (in_proj, q_proj, gate_proj) get non-zero grads
+    out2 = model(**batch, cfg_drop_rate=0.0, style_cfg_drop_rate=0.0)
+    out2["loss"].backward()
+    assert model.style_encoder.in_proj.weight.grad.abs().sum() > 0
+    for idx in model.expanded_base_layers:
+        assert model.base_lm.layers[idx].self_attn.q_proj.weight.grad.abs().sum() > 0
+        assert model.base_lm.layers[idx].mlp.gate_proj.weight.grad.abs().sum() > 0
+
+
+@pytest.mark.skipif(not TOK_PATH.exists(), reason="Caramel-2 tokenizer not present locally")
+def test_option2a_hybrid_text_and_special_tokens():
+    """Verify Option 2A <text>+<phon>, <en> protection, <mask> Persian dropout, and single-ID tokenization."""
+    raw = "مدل Caramel-2 روی مک‌بوک با GPU عالی کار می‌کند."
+    ph = "modele Caramel-2 ruye makbuk bA GPU Ali kAr mikonad."
+
+    formatted = format_hybrid_text(raw, ph, is_english=False, phon_drop_prob=0.0)
+    assert formatted.startswith("<text>")
+    assert "</text><phon>" in formatted
+    assert "<en>Caramel-2</en>" in formatted
+    assert "<en>GPU</en>" in formatted
+
+    # With 100% Persian phoneme dropout, Persian words become <mask> while <en> spans & punctuation survive intact!
+    dropped = format_hybrid_text(raw, ph, is_english=False, phon_drop_prob=1.0, rng=random.Random(0))
+    assert "<mask>" in dropped
+    assert "<en>Caramel-2</en>" in dropped
+    assert "<en>GPU</en>" in dropped
+    assert dropped.endswith(".</phon>")
+
+    # Pure English replay stays unwrapped
+    en_only = format_hybrid_text("Hello world, testing Caramel-2.", None, is_english=True, phon_drop_prob=0.5)
+    assert en_only == "Hello world, testing Caramel-2."
+
+    for tok_cls in (CaramelTextTokenizer, CaramelTokenizer):
+        tok = tok_cls(TOK_PATH)
+        ids = tok.encode(dropped)
+        assert ids[0] == BOS_ID
+        assert HYBRID_TEXT_START_ID in ids
+        assert HYBRID_TEXT_END_ID in ids
+        assert HYBRID_PHON_START_ID in ids
+        assert HYBRID_PHON_END_ID in ids
+        assert HYBRID_PHON_MASK_ID in ids
+        assert HYBRID_EN_START_ID in ids
+        assert HYBRID_EN_END_ID in ids
+
+
+@pytest.mark.skipif(not TOK_PATH.exists(), reason="Caramel-2 tokenizer not present locally")
+def test_pashmak3_continuation_and_style_dataset(tmp_path: Path):
+    """Verify rolling continuation masks (loss=0 on ref+prev, loss=1 on curr) and continuous 10D style vectors."""
+    items = []
+    sidecar_lines = []
+    for i in range(4):
+        txt = f"سلام شماره {i} روی GPU اجرا می‌شود."
+        ph = f"salAm SomAreye {i} ruye GPU ejrA miSavad."
+        cid = f"mana_{i}"
+        items.append(
+            {
+                "id": cid,
+                "source": "mana",
+                "speaker": "mana_spk0",
+                "recording_id": "rec_A" if i < 2 else "rec_B",
+                "lang": "fa",
+                "style": "happy" if i % 2 == 0 else "normal",
+                "hnr": 0.85 if i < 3 else 0.50,
+                "text": txt,
+                "latents": torch.randn((10 + i, 4, 64), dtype=torch.float16) * 0.3,
+            }
+        )
+        sidecar_lines.append(
+            json.dumps({"id": cid, "text_hash": fingerprint(txt), "text_phoneme": ph}, ensure_ascii=False)
+        )
+    torch.save(items, tmp_path / "shard_0000.pt")
+    sidecar_path = tmp_path / "phonemes.jsonl"
+    sidecar_path.write_text("\n".join(sidecar_lines) + "\n", encoding="utf-8")
+
+    ds = CaramelLatentDataset(
+        data_dir=tmp_path,
+        tokenizer_path=TOK_PATH,
+        text_mode="hybrid",
+        phoneme_map_path=sidecar_path,
+        ref_audio_prob=1.0,
+        continuation_prob=1.0,
+        phoneme_drop_prob=0.25,
+        include_style_vec=True,
+        seed=42,
+    )
+    sample = ds[0]
+    assert "style_vec" in sample
+    assert sample["style_vec"].shape == (STYLE_VECTOR_DIM,)
+    assert torch.isfinite(sample["style_vec"]).all()
+
+    # Cleanliness ranking check: studio high-HNR > noisy low-HNR
+    assert compute_studio_cleanliness(items[0]) > compute_studio_cleanliness(items[3])
+
+    # Sequence invariants: ref prefix + text + prev_patches (loss=0) + curr_patches (loss=1, stop=1 at end)
+    tokens = sample["text_tokens"]
+    audio_mask = sample["audio_mask"]
+    loss_mask = sample["loss_mask"]
+    stop_labels = sample["stop_labels"]
+
+    assert (tokens == REF_AUDIO_START_ID).sum() == 1
+    assert (tokens == REF_AUDIO_END_ID).sum() == 1
+    assert (tokens == AUDIO_START_ID).sum() == 1
+    audio_start_pos = int((tokens == AUDIO_START_ID).nonzero(as_tuple=True)[0][0].item())
+
+    # After AUDIO_START_ID, there must be prev_patches (audio_mask=1, loss_mask=0) followed by curr_patches (loss_mask=1)
+    post_audio = audio_mask[audio_start_pos + 1 :]
+    post_loss = loss_mask[audio_start_pos + 1 :]
+    assert post_audio.sum() == len(post_audio)
+    assert (post_loss == 0.0).sum() >= 10  # prev_patches strictly masked out of loss!
+    assert (post_loss == 1.0).sum() == items[0]["latents"].shape[0]
+    assert stop_labels.sum() == 1
+    assert int(stop_labels[-1].item()) == 1
+
+    batch = collate_caramel_batch([ds[0], ds[1]])
+    assert batch["style_vec"].shape == (2, STYLE_VECTOR_DIM)
+
+
+def test_pashmak3_export_mlx_roundtrip(tmp_path: Path):
+    """Verify exporting a Pashmak-3 Hybrid LoRA checkpoint writes upgraded config.json and reloads strictly."""
+    base_dir = tmp_path / "base"
+    base_dir.mkdir()
+    cfg = _tiny_cfg()
+    (base_dir / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    torch.manual_seed(5)
+    base_model = CaramelTorchModel(cfg).to(dtype=torch.bfloat16)
+    base_model.save_pretrained_weights(base_dir / "model.safetensors")
+
+    # Upgrade to Pashmak-3, apply Hybrid LoRA, perturb new weights, save trainable-only checkpoint
+    p3_model = CaramelTorchModel.from_pretrained(base_dir, device="cpu", dtype=torch.bfloat16)
+    p3_model.upgrade_to_pashmak3(extra_base_layers=2, extra_res_layers=2, enable_style_encoder=True, style_hidden_dim=256)
+    apply_caramel_hybrid_lora(p3_model, r=8, alpha=8.0, dropout=0.0, trainable_dtype=torch.float32)
+    with torch.no_grad():
+        assert p3_model.style_encoder is not None
+        p3_model.style_encoder.to_lm.bias.fill_(0.125)
+        p3_model.base_lm.layers[p3_model.expanded_base_layers[0]].self_attn.o_proj.weight.fill_(0.01)
+
+    ckpt_path = tmp_path / "ckpt_step_000500.safetensors"
+    save_file(extract_trainable_state_dict(p3_model, save_dtype=torch.bfloat16), str(ckpt_path))
+
+    # Run train.export_mlx subprocess
+    out_dir = tmp_path / "exported"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "train.export_mlx",
+            "--weights-dir",
+            str(base_dir),
+            "--checkpoints",
+            f"{ckpt_path}:1.0",
+            "--out-dir",
+            str(out_dir),
+            "--lora-r",
+            "8",
+            "--lora-alpha",
+            "8.0",
+        ],
+        check=True,
+        cwd=str(REPO_ROOT),
+    )
+
+    reloaded = CaramelTorchModel.from_pretrained(out_dir, device="cpu", dtype=torch.bfloat16)
+    assert len(reloaded.base_lm.layers) == 4
+    assert len(reloaded.residual_lm.layers) == 3
+    assert reloaded.style_encoder is not None
+    assert torch.allclose(
+        reloaded.style_encoder.to_lm.bias.float(),
+        torch.full_like(reloaded.style_encoder.to_lm.bias.float(), 0.125),
+        atol=1e-2,
+    )
+    # Compare against in-memory merged reference
+    merge_caramel_lora(p3_model)
+    assert torch.allclose(
+        reloaded.base_lm.layers[p3_model.expanded_base_layers[0]].self_attn.o_proj.weight.float(),
+        p3_model.base_lm.layers[p3_model.expanded_base_layers[0]].self_attn.o_proj.weight.float(),
+        atol=1e-2,
+    )

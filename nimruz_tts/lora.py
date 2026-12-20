@@ -75,10 +75,14 @@ def _inject_lora(
     alpha: float,
     dropout: float,
     trainable_dtype: torch.dtype | None = None,
+    skip_layer_indices: Iterable[int] = (),
 ) -> int:
     targets = set(target_names)
+    skip_prefixes = {f"layers.{i}" for i in skip_layer_indices}
     count = 0
-    for _, module in list(root.named_modules()):
+    for mod_name, module in list(root.named_modules()):
+        if skip_prefixes and any(mod_name == p or mod_name.startswith(p + ".") for p in skip_prefixes):
+            continue
         for child_name, child in list(module.named_children()):
             if child_name in targets and isinstance(child, nn.Linear):
                 setattr(
@@ -105,6 +109,10 @@ def apply_caramel_hybrid_lora(
     Set `trainable_dtype=torch.float32` when training with FP16 GradScaler (e.g. Kaggle T4)
     or for FP32 master weights under BF16 autocast (e.g. RTX 4090).
     """
+    expanded_base = sorted(set(getattr(model, "expanded_base_layers", [])))
+    expanded_res = sorted(set(getattr(model, "expanded_res_layers", [])))
+    has_style_encoder = getattr(model, "style_encoder", None) is not None
+
     if full_model:
         if trainable_dtype is not None:
             model.to(dtype=trainable_dtype)
@@ -119,6 +127,9 @@ def apply_caramel_hybrid_lora(
             "lora_layers_dit": 0,
             "lora_layers_feat_encoder": 0,
             "lora_layers_total": 0,
+            "expanded_base_layers": len(expanded_base),
+            "expanded_res_layers": len(expanded_res),
+            "has_style_encoder": int(has_style_encoder),
             "trainable_params": total,
             "total_params": total,
         }
@@ -133,9 +144,38 @@ def apply_caramel_hybrid_lora(
         for p in model.base_lm.parameters():
             p.requires_grad_(True)
     else:
-        n_base = _inject_lora(model.base_lm, TARGET_LINEAR_NAMES, r=r, alpha=alpha, dropout=dropout, trainable_dtype=trainable_dtype)
+        n_base = _inject_lora(
+            model.base_lm,
+            TARGET_LINEAR_NAMES,
+            r=r,
+            alpha=alpha,
+            dropout=dropout,
+            trainable_dtype=trainable_dtype,
+            skip_layer_indices=expanded_base,
+        )
+        for idx in expanded_base:
+            blk = model.base_lm.layers[idx]
+            if trainable_dtype is not None:
+                blk.to(dtype=trainable_dtype)
+            for p in blk.parameters():
+                p.requires_grad_(True)
 
-    n_res = _inject_lora(model.residual_lm, TARGET_LINEAR_NAMES, r=r, alpha=alpha, dropout=dropout, trainable_dtype=trainable_dtype)
+    n_res = _inject_lora(
+        model.residual_lm,
+        TARGET_LINEAR_NAMES,
+        r=r,
+        alpha=alpha,
+        dropout=dropout,
+        trainable_dtype=trainable_dtype,
+        skip_layer_indices=expanded_res,
+    )
+    for idx in expanded_res:
+        blk = model.residual_lm.layers[idx]
+        if trainable_dtype is not None:
+            blk.to(dtype=trainable_dtype)
+        for p in blk.parameters():
+            p.requires_grad_(True)
+
     n_dit = _inject_lora(model.estimator.decoder, TARGET_LINEAR_NAMES, r=r, alpha=alpha, dropout=dropout, trainable_dtype=trainable_dtype)
     n_enc = (
         _inject_lora(model.feat_encoder, TARGET_LINEAR_NAMES, r=r, alpha=alpha, dropout=dropout, trainable_dtype=trainable_dtype)
@@ -143,7 +183,7 @@ def apply_caramel_hybrid_lora(
         else 0
     )
 
-    unfrozen_modules = (
+    unfrozen_modules = [
         model.base_lm.embed_tokens,
         model.fsq_layer,
         model.stop_proj,
@@ -152,7 +192,9 @@ def apply_caramel_hybrid_lora(
         model.lm_to_dit_proj,
         model.res_to_dit_proj,
         model.fusion_concat_proj,
-    )
+    ]
+    if model.style_encoder is not None:
+        unfrozen_modules.append(model.style_encoder)
     for mod in unfrozen_modules:
         if trainable_dtype is not None:
             mod.to(dtype=trainable_dtype)
@@ -169,6 +211,9 @@ def apply_caramel_hybrid_lora(
         "lora_layers_dit": n_dit,
         "lora_layers_feat_encoder": n_enc,
         "lora_layers_total": n_base + n_res + n_dit + n_enc,
+        "expanded_base_layers": len(expanded_base),
+        "expanded_res_layers": len(expanded_res),
+        "has_style_encoder": int(has_style_encoder),
         "trainable_params": trainable,
         "total_params": total,
     }

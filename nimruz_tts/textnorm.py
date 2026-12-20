@@ -171,6 +171,141 @@ _NUM_CHAIN_RE = re.compile(
 )
 _NUM_SPLIT_RE = re.compile(rf"([{_THOUSANDS_SEPS}{_DECIMAL_SEPS}])")
 
+_PER_PERIOD_FA = {
+    "month": "در ماه",
+    "mo": "در ماه",
+    "year": "در سال",
+    "yr": "در سال",
+    "week": "در هفته",
+    "wk": "در هفته",
+    "day": "در روز",
+    "hour": "در ساعت",
+    "hr": "در ساعت",
+    "h": "در ساعت",
+    "min": "در دقیقه",
+    "sec": "در ثانیه",
+    "s": "در ثانیه",
+}
+_CURRENCY_INFO = {
+    "$": ("دلار", "سنت"),
+    "€": ("یورو", "سنت"),
+    "£": ("پوند", "پنس"),
+}
+_EMAIL_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9][A-Za-z0-9._+-]*)@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?![A-Za-z0-9._+-])"
+)
+_CURRENCY_PREFIX_RE = re.compile(
+    rf"([$€£])\s*(\d+(?:[{_THOUSANDS_SEPS}]\d{{3}})*|\d+)(?:[{_DECIMAL_SEPS}](\d{{1,2}}))?"
+    r"(?:\s*/\s*(month|mo|year|yr|week|wk|day|hour|hr|min|sec)\b)?",
+    re.IGNORECASE,
+)
+_CURRENCY_SUFFIX_RE = re.compile(
+    rf"(?<![A-Za-z0-9])(\d+(?:[{_THOUSANDS_SEPS}]\d{{3}})*|\d+)(?:[{_DECIMAL_SEPS}](\d{{1,2}}))?\s*([$€£])"
+    r"(?:\s*/\s*(month|mo|year|yr|week|wk|day|hour|hr|min|sec)\b)?",
+    re.IGNORECASE,
+)
+_UNIT_MAP_FA = {
+    "tbps": "ترابیت بر ثانیه",
+    "gbps": "گیگابیت بر ثانیه",
+    "mbps": "مگابیت بر ثانیه",
+    "kbps": "کیلوبیت بر ثانیه",
+    "gb/s": "گیگابایت بر ثانیه",
+    "mb/s": "مگابایت بر ثانیه",
+    "kb/s": "کیلوبایت بر ثانیه",
+    "tb": "ترابایت",
+    "gb": "گیگابایت",
+    "mb": "مگابایت",
+    "kb": "کیلوبایت",
+    "ghz": "گیگاهرتز",
+    "mhz": "مگاهرتز",
+    "khz": "کیلوهرتز",
+    "hz": "هرتز",
+    "ms": "میلی‌ثانیه",
+    "km/h": "کیلومتر بر ساعت",
+    "km": "کیلومتر",
+    "cm": "سانتی‌متر",
+    "mm": "میلی‌متر",
+    "kg": "کیلوگرم",
+    "mg": "میلی‌گرم",
+}
+_UNIT_ALT = "|".join(re.escape(k) for k in sorted(_UNIT_MAP_FA, key=len, reverse=True))
+_NUM_UNIT_RE = re.compile(
+    rf"(?<![A-Za-z0-9])(\d+(?:[{_THOUSANDS_SEPS}{_DECIMAL_SEPS}]\d+)*)\s*({_UNIT_ALT})(?![A-Za-z0-9/])",
+    re.IGNORECASE,
+)
+_MATH_VAR_FA = {
+    "a": "ای", "b": "بی", "c": "سی", "d": "دی", "f": "اف", "g": "جی",
+    "h": "اچ", "i": "آی", "j": "جی", "k": "کی", "m": "ام", "n": "ان",
+    "p": "پی", "q": "کیو", "r": "آر", "s": "اس", "t": "تی", "u": "یو",
+    "v": "وی", "w": "دبلیو", "x": "ایکس", "y": "وای", "z": "زد",
+}
+_MATH_OP_FA = {
+    "+": "به علاوه",
+    "=": "مساوی",
+    "×": "ضربدر",
+    "÷": "تقسیم بر",
+    "−": "منهای",
+}
+_MATH_EXPR_RE = re.compile(
+    r"(?<![A-Za-z0-9_])([A-Za-z]|\d+(?:[.,٫]\d+)?)(?:\s*([+=×÷−])\s*([A-Za-z]|\d+(?:[.,٫]\d+)?))+(?![A-Za-z0-9_+])"
+)
+_MATH_TOKEN_RE = re.compile(r"[+=×÷−]|[A-Za-z]|\d+(?:[.,٫]\d+)?")
+_ASCII_DIGIT_TABLE = {0x0660 + _i: str(_i) for _i in range(10)}
+_ASCII_DIGIT_TABLE.update({0x06F0 + _i: str(_i) for _i in range(10)})
+
+
+def _sub_email(m: re.Match) -> str:
+    local = m.group(1).replace(".", " دات ")
+    domain = m.group(2).replace(".", " دات ")
+    return f"{local} اَت {domain}"
+
+
+def _format_currency(sym: str, int_part: str, frac_part: str | None, period: str | None) -> str:
+    major, minor = _CURRENCY_INFO[sym]
+    clean_int = re.sub(rf"[{_THOUSANDS_SEPS}]", "", int_part)
+    parts = [f"{_read_digits(clean_int)} {major}"]
+    if frac_part is not None:
+        cents_val = int(frac_part.ljust(2, "0") if len(frac_part) == 1 else frac_part)
+        if cents_val > 0:
+            parts.append(f"و {int_to_fa_words(cents_val)} {minor}")
+    if period:
+        per_fa = _PER_PERIOD_FA.get(period.lower())
+        if per_fa:
+            parts.append(per_fa)
+    return " ".join(parts)
+
+
+def _sub_math_expr(m: re.Match) -> str:
+    tokens = _MATH_TOKEN_RE.findall(m.group(0))
+    out: list[str] = []
+    for tok in tokens:
+        if tok in _MATH_OP_FA:
+            out.append(_MATH_OP_FA[tok])
+        elif len(tok) == 1 and tok.lower() in _MATH_VAR_FA:
+            out.append(_MATH_VAR_FA[tok.lower()])
+        else:
+            out.append(_spell_num_token(tok))
+    return " ".join(out)
+
+
+def expand_structured_text(text: str) -> str:
+    """Expand emails, symbol currencies ($19.99/month), number+units (500 Mbps, 2.5 GB), and math (x + y = 10)."""
+    if not text:
+        return ""
+    text = text.translate(_ASCII_DIGIT_TABLE)
+    text = _EMAIL_RE.sub(_sub_email, text)
+    text = _CURRENCY_PREFIX_RE.sub(
+        lambda m: _format_currency(m.group(1), m.group(2), m.group(3), m.group(4)), text
+    )
+    text = _CURRENCY_SUFFIX_RE.sub(
+        lambda m: _format_currency(m.group(3), m.group(1), m.group(2), m.group(4)), text
+    )
+    text = _NUM_UNIT_RE.sub(
+        lambda m: f"{_spell_num_token(m.group(1))} {_UNIT_MAP_FA[m.group(2).lower()]}", text
+    )
+    text = _MATH_EXPR_RE.sub(_sub_math_expr, text)
+    return text
+
 
 def _sub_date(m: re.Match) -> str:
     y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
@@ -242,6 +377,7 @@ def _normalize_chunk(text: str, expand_numbers: bool = True, keep_harakat: bool 
             text = text.replace(ch, "")
 
     if expand_numbers:
+        text = expand_structured_text(text)
         text = _DATE_YMD_RE.sub(_sub_date, text)
         text = _TIME_RE.sub(_sub_time, text)
         text = _PERCENT_BEFORE_RE.sub(lambda m: f"{_spell_num_token(m.group(1))} {_PERCENT}", text)

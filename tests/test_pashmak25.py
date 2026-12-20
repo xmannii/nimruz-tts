@@ -324,3 +324,133 @@ def test_clean_style_and_pause_splice_hygiene(tmp_path: Path) -> None:
         assert REF_AUDIO_START_ID in toks  # CV22 still gets same-speaker reference conditioning
         assert not (pause_ids & set(toks))  # CV22 never gets <p:...> pause spliced
         assert sample["loss_mask"].sum().item() == 8  # Exact single-clip target length (unspliced)
+
+
+def test_single_gpu_validation_has_explicit_rng_device(monkeypatch):
+    from train.train_caramel import setup_distributed
+
+    monkeypatch.delenv("RANK", raising=False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    assert setup_distributed()[3] == torch.device("cuda:0")
+
+
+def test_pilot_schedule_cannot_end_before_training(monkeypatch, tmp_path, capsys):
+    import sys
+    from train.train_caramel import main
+
+    monkeypatch.setattr(sys, "argv", [
+        "train", "--weights-dir", str(tmp_path), "--data-dir", str(tmp_path),
+        "--out-dir", str(tmp_path), "--schedule-steps", "500", "--max-steps", "1000",
+    ])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2
+    assert "schedule-steps cannot be smaller" in capsys.readouterr().err
+
+
+def test_extend_completed_pilot_preserves_training_schedule():
+    from train.train_caramel import compatible_resume
+
+    meta = dict(run_id="pilot", step=1000, max_steps=1000, schedule_steps=8000)
+    assert compatible_resume(meta, "pilot", 1800, 8000)
+    assert not compatible_resume(meta, "pilot", 1800, 1800)
+    assert not compatible_resume(meta, "other", 1800, 8000)
+    assert not compatible_resume(meta, "pilot", 8001, 8000)
+    meta["step"] = 500
+    assert not compatible_resume(meta, "pilot", 1800, 8000)
+    assert compatible_resume(meta, "pilot", 1000, 8000)
+    del meta["schedule_steps"]
+    assert compatible_resume(meta, "pilot", 1000, 1000)
+    assert not compatible_resume(meta, "pilot", 1800, 8000)
+
+
+def test_r7_structured_textnorm_and_cmudict_g2p() -> None:
+    from nimruz_tts.g2p_negara import NegaraG2P, latin_to_negara_phonemes
+    from nimruz_tts.textnorm import expand_structured_text
+
+    # Structured text expansion (emails, currencies + /month, units, math)
+    assert "اَت" in expand_structured_text("support@example.com") and "دات" in expand_structured_text("support@example.com")
+    assert expand_structured_text("$19.99/month") == "نوزده دلار و نود و نه سنت در ماه"
+    assert expand_structured_text("$1,250.50") == "هزار و دویست و پنجاه دلار و پنجاه سنت"
+    assert expand_structured_text("500 Mbps و 2.5 GB") == "پانصد مگابیت بر ثانیه و دو ممیز پنج گیگابایت"
+    assert expand_structured_text("x + y = 10") == "ایکس به علاوه وای مساوی ده"
+
+    # CMUdict + dotted token + contraction English-to-Negara mapping
+    assert latin_to_negara_phonemes("config.json") == "kAnfig dAt jeyson"
+    assert latin_to_negara_phonemes("nimruz.site") == "nimruz dAt sAyt"
+    assert latin_to_negara_phonemes("deadline") == "dedlAyn"
+    assert latin_to_negara_phonemes("Friday") == "frAydey"
+    assert latin_to_negara_phonemes("learning rate") == "lerning reyt"
+    assert latin_to_negara_phonemes("User Experience") == "yuzer ekspiriyens"
+    assert latin_to_negara_phonemes("technically") in {"teknikali", "teknikeli"}
+    assert latin_to_negara_phonemes("Apache") == "apaCi" or latin_to_negara_phonemes("Apache") == "apACi"
+    assert latin_to_negara_phonemes("You're kidding me") == "yur kiding mi"
+
+    # R7 context-sensitive Persian rules
+    assert contextual(["دور", "اتاق"], 0, "dure") == "dore"
+    assert contextual(["علم", "عزاداری"], 0, "elme") == "alame"
+    assert contextual(["سه", "سیر", "سرشیر"], 1, "seyre") == "sire"
+    assert contextual(["قورباغه‌ای", "کوچک"], 0, "qurbAqei") == "qurbAqeyi"
+    assert contextual(["داداش", "من", "بهت", "گفتم"], 0, "dAdASe") == "dAdAS"
+    assert contextual(["پانزدهم", "دی", "هزار"], 1, "di") == "dey"
+
+    # End-to-end check with Nimruz G2P-v3 (if present)
+    v3_dir = Path("weights/nimruz-g2p-v3")
+    if (v3_dir / "model.safetensors").exists():
+        g = NegaraG2P(checkpoint_dir=v3_dir, device="cpu", num_beams=1)
+        out_email = g.convert("ایمیل خود را به support@example.com ارسال کنید.", normalize=True, phonemize_latin=True)
+        assert "saport at egzampel dAt kAm" in out_email
+        out_price = g.convert("هزینه اشتراک Pro برابر با $19.99/month است.", normalize=True, phonemize_latin=True)
+        assert "nuzdah dolAr va navad o noh sent dar mAh" in out_price
+        out_units = g.convert("سرعت دانلود 500 Mbps و حجم فایل 2.5 GB است.", normalize=True, phonemize_latin=True)
+        assert "pAnsad megAbit bar sAniye" in out_units and "gigAbAyt" in out_units
+        out_math = g.convert("عبارت x + y = 10 را در نظر بگیرید.", normalize=True, phonemize_latin=True)
+        assert "iks be alAve vAy mosAviye dah" in out_math
+        out_gpu = g.convert("هزینه‌های پردازش روی GPU بالا بود.", normalize=True, phonemize_latin=True)
+        assert "ruye ji pi yu" in out_gpu
+        out_boss_tail = g.convert("You're kidding me! تا ۱۴۰۵/۱۰/۱۵ صبر کن.", normalize=True, phonemize_latin=True)
+        assert "yur kiding mi!" in out_boss_tail and "pAnzdahome dey" in out_boss_tail
+
+
+def test_voice_designer_and_api_manifest_autodiscovery(tmp_path: Path) -> None:
+    import numpy as np
+    import soundfile as sf
+    from nimruz_tts.api.config import APISettings
+    from nimruz_tts.voice_designer import (
+        VoiceDesignSpec,
+        default_flagship_persian_cast,
+        load_recording_voice_specs,
+        master_studio_reference,
+        tag_voice_specs,
+    )
+
+    # Synthetic 2s 16 kHz voiced tone
+    t = np.linspace(0, 2.0, 32000, endpoint=False, dtype=np.float32)
+    sig = (0.05 * np.sin(2.0 * np.pi * 200.0 * t) + 0.02 * np.sin(2.0 * np.pi * 400.0 * t)).astype(np.float32)
+    rec_dir = tmp_path / "recordings"
+    rec_dir.mkdir()
+    sf.write(str(rec_dir / "ali-1-male.wav"), sig, 16000)
+    sf.write(str(rec_dir / "saba-1-female.wav"), sig, 16000)
+
+    r_specs = load_recording_voice_specs(rec_dir, tag="R")
+    assert [s.voice_id for s in r_specs] == ["r_ali", "r_saba"]
+    assert all("R" in s.tags for s in r_specs)
+    assert r_specs[0].gender == "male" and r_specs[1].gender == "female"
+
+    mastered = master_studio_reference(r_specs[0], target_sr=16000)
+    assert mastered.dtype == np.float32 and len(mastered) > 8000
+    assert float(np.max(np.abs(mastered))) <= 0.86
+
+    g_specs = tag_voice_specs(default_flagship_persian_cast()[:2], tag="G")
+    assert [s.voice_id for s in g_specs] == ["g_darya", "g_setareh"]
+    assert all("G" in s.tags and s.display_name.startswith("[G] ") for s in g_specs)
+
+    # APISettings auto-discovers voices.json next to voices.safetensors
+    wdir = tmp_path / "weights"
+    wdir.mkdir()
+    (wdir / "voices.safetensors").write_bytes(b"")
+    manifest = wdir / "voices.json"
+    manifest.write_text('{"voices": []}', encoding="utf-8")
+    cfg = APISettings(weights_dir=wdir)
+    assert cfg.resolved_voices_manifest == manifest.resolve()
