@@ -262,3 +262,65 @@ def test_extended_50_prompt_stress_benchmark() -> None:
         assert r["text"] not in sealed
         cats[r["category"]] = cats.get(r["category"], 0) + 1
     assert cats == {"conversational": 20, "code_switching": 10, "emotional": 10, "long_form": 10}
+
+
+def test_clean_style_and_pause_splice_hygiene(tmp_path: Path) -> None:
+    from train.dataset import can_pause_splice, resolve_clean_style
+
+    # Trust expressive tags on replay, studio Mana, and high-HNR Neyshekar only
+    assert resolve_clean_style({"source": "caramel2_replay", "style": "happy", "hnr": 0.60}) == "happy"
+    assert resolve_clean_style({"source": "mana", "style": "thinking", "hnr": 0.82}) == "thinking"
+    assert resolve_clean_style({"source": "neyshekar", "style": "happy", "hnr": 0.78}) == "happy"
+    assert resolve_clean_style({"source": "neyshekar", "style": "happy", "hnr": 0.71}) == "normal"
+    assert resolve_clean_style({"source": "cv22_sidon", "style": "happy", "hnr": 0.85}) == "normal"
+    assert resolve_clean_style({"source": "yodas2_sidon", "style": "thinking", "hnr": 0.82}) == "normal"
+    assert resolve_clean_style({"source": "nava_yt", "style": "serious", "hnr": 0.80}) == "normal"
+
+    # Allow pause splicing only on studio-clean clips (never cv22_sidon or low-HNR)
+    assert can_pause_splice({"source": "mana", "hnr": 0.82}) is True
+    assert can_pause_splice({"source": "neyshekar", "hnr": 0.78}) is True
+    assert can_pause_splice({"source": "neyshekar", "hnr": 0.71}) is False
+    assert can_pause_splice({"source": "cv22_sidon", "hnr": 0.88}) is False
+    assert can_pause_splice({"source": "yodas2_sidon", "hnr": 0.85}) is False
+    assert can_pause_splice({"source": "caramel2_replay", "hnr": 0.55}) is True
+
+    # End-to-end check: cv22_sidon clips keep same-speaker ref conditioning but never pause-splice or emit fake happy style
+    tok_path = Path("weights/caramel-2/tokenizer.json")
+    if not tok_path.exists():
+        pytest.skip("Caramel-2 tokenizer not present")
+
+    cv_hex = "a" * 64
+    cv_rows = [
+        {"id": f"cv:{i}", "source": "cv22_sidon", "speaker": f"cv22_sidon:{cv_hex}", "recording_id": f"rec_{i}",
+         "lang": "fa", "style": "happy", "text": "سلام دنیا", "text_harakat": "", "hnr": 0.82,
+         "latents": torch.zeros((8, 4, 64), dtype=torch.float16)}
+        for i in range(4)
+    ]
+    en_rows = [
+        {"id": "rep:0", "source": "caramel2_replay", "speaker": "caramel-2-female", "lang": "en", "style": "happy",
+         "text": "Hello!", "text_harakat": "", "hnr": 0.65, "latents": torch.zeros((8, 4, 64), dtype=torch.float16)}
+    ]
+    torch.save(cv_rows, tmp_path / "shard_cv22_sidon_00000.pt")
+    torch.save(en_rows, tmp_path / "shard_replay_00000.pt")
+
+    ds = CaramelLatentDataset(
+        data_dir=tmp_path,
+        tokenizer_path=tok_path,
+        coverage=True,
+        min_hnr=0.70,
+        schedule_size=20,
+        ref_audio_prob=1.0,
+        pause_splice_prob=1.0,
+    )
+    from nimruz_tts.model_torch import PAUSE_TOKENS, REF_AUDIO_START_ID
+    pause_ids = set(PAUSE_TOKENS.values())
+    for i in range(len(ds)):
+        item_idx = ds.index_map[i]
+        row = ds.items[item_idx]
+        if row["source"] != "cv22_sidon":
+            continue
+        sample = ds[i]
+        toks = sample["text_tokens"].tolist()
+        assert REF_AUDIO_START_ID in toks  # CV22 still gets same-speaker reference conditioning
+        assert not (pause_ids & set(toks))  # CV22 never gets <p:...> pause spliced
+        assert sample["loss_mask"].sum().item() == 8  # Exact single-clip target length (unspliced)

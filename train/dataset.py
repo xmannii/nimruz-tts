@@ -47,6 +47,42 @@ PAUSE_PATCH_COUNTS = {"<p:200>": 1, "<p:500>": 3, "<p:900>": 6}
 # Percentages of primary training examples, before references and pause splices.
 PASHMAK_MIX = {"mana": 40, "neyshekar": 45, "nava_yt": 10, "caramel2_replay": 5}
 
+# Only studio-clean sources may carry non-normal style tags or <p:...> pause splices.
+# Crowd-sourced / YouTube sources (cv22_sidon, yodas2_sidon, nava_yt) stay "normal" and never pause-splice
+# so noisy clip boundaries and punctuation-based heuristic tags cannot pollute emotions or <p:500> pauses.
+STYLE_TRUSTED_SOURCES = {"caramel2_replay", "local", "mana", "neyshekar"}
+PAUSE_SPLICE_SOURCES = {"caramel2_replay", "local", "mana", "neyshekar"}
+STUDIO_CLEAN_HNR = 0.75
+
+
+def resolve_clean_style(item: dict) -> str:
+    """Return a clean style label, forcing 'normal' on web/crowd sources or low-HNR Persian clips."""
+    style = str(item.get("style") or "normal")
+    if style == "normal":
+        return "normal"
+    source = str(item.get("source") or "")
+    if source in {"caramel2_replay", "local"}:
+        return style
+    if source not in STYLE_TRUSTED_SOURCES:
+        return "normal"
+    hnr = item.get("hnr")
+    if hnr is not None and float(hnr) < STUDIO_CLEAN_HNR:
+        return "normal"
+    return style
+
+
+def can_pause_splice(item: dict) -> bool:
+    """Allow synthetic <p:200/500/900> splicing only on studio-clean clips (never noisy crowd/YT edges)."""
+    source = str(item.get("source") or "")
+    if source in {"caramel2_replay", "local"}:
+        return True
+    if source not in PAUSE_SPLICE_SOURCES:
+        return False
+    hnr = item.get("hnr")
+    if hnr is not None and float(hnr) < STUDIO_CLEAN_HNR:
+        return False
+    return True
+
 
 def mixed_indices(items: List[dict], total: int, seed: int) -> List[int]:
     """Make one shared schedule for all ranks. Exhaust each source before reusing clips."""
@@ -380,16 +416,21 @@ class CaramelLatentDataset(Dataset):
         idx = self.index_map[pos]
         item = self.items[idx]
         spliced_idx = None
-        style = item.get("style", "normal")
+        style = resolve_clean_style(item)
         text = self._resolve_text(item)
         latents = item["latents"]  # (T_p, 4, 64) float16
 
-        # Optional same-speaker <p:200/500/900> pause splicing in latent space
-        if self.pause_splice_prob > 0 and self.rng.random() < self.pause_splice_prob and "<p:" not in text:
+        # Optional same-speaker <p:200/500/900> pause splicing in latent space (studio-clean clips only)
+        if (
+            self.pause_splice_prob > 0
+            and can_pause_splice(item)
+            and self.rng.random() < self.pause_splice_prob
+            and "<p:" not in text
+        ):
             other_idx = self._pick_same_speaker_other(idx)
             if other_idx is not None:
                 other = self.items[other_idx]
-                if other.get("lang", "fa") == item.get("lang", "fa"):
+                if other.get("lang", "fa") == item.get("lang", "fa") and can_pause_splice(other):
                     tag = self.rng.choice(tuple(PAUSE_PATCH_COUNTS.keys()))
                     n_sil = PAUSE_PATCH_COUNTS[tag]
                     other_text = self._resolve_text(other)
