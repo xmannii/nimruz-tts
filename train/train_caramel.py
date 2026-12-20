@@ -77,9 +77,37 @@ def push_ckpt_to_hub(repo_id: str, ckpt_path: Path, state_path: Path, token: str
 
     api = HfApi(token=token)
     api.create_repo(repo_id, repo_type="model", private=True, exist_ok=True)
-    api.upload_file(path_or_fileobj=str(ckpt_path), path_in_repo=f"checkpoints/{ckpt_path.name}", repo_id=repo_id)
-    api.upload_file(path_or_fileobj=str(state_path), path_in_repo=f"checkpoints/{state_path.name}", repo_id=repo_id)
+    if not api.model_info(repo_id).private:
+        raise PermissionError("Refusing to publish private checkpoints to a public model")
+    from huggingface_hub import CommitOperationAdd
+    api.create_commit(repo_id=repo_id, commit_message=f"Save {ckpt_path.stem}",
+                      operations=[CommitOperationAdd(path_in_repo=f"checkpoints/{f.name}",
+                                                     path_or_fileobj=str(f)) for f in (ckpt_path, state_path)])
     print(f"[hub] Uploaded {ckpt_path.name} to {repo_id}", flush=True)
+
+
+@torch.no_grad()
+def validation_loss(model, samples, rank, world_size, device, precision, seed):
+    """Fixed examples, fixed diffusion noise and no dropout. Leave training RNG untouched."""
+    if not samples or len(samples) % world_size:
+        raise ValueError("Validation size must divide evenly across workers")
+    total = torch.zeros((), device=device, dtype=torch.float32)
+    model.eval()
+    try:
+        with torch.random.fork_rng(devices=[device.index] if device.type == "cuda" else []):
+            if device.type == "cuda":
+                torch.cuda.manual_seed(seed + rank)
+            torch.random.default_generator.manual_seed(seed + rank)
+            for sample in samples[rank::world_size]:
+                batch = {k: v.unsqueeze(0).to(device) for k, v in sample.items()}
+                with torch.amp.autocast(device.type, enabled=device.type == "cuda" and precision != "fp32",
+                                        dtype=torch.float16 if precision == "fp16" else torch.bfloat16):
+                    total += model(**batch, cfg_drop_rate=0.0)["loss"].detach().float()
+    finally:
+        model.train()
+    if world_size > 1:
+        dist.all_reduce(total)
+    return float(total) / len(samples)
 
 
 def main() -> None:
@@ -91,6 +119,11 @@ def main() -> None:
     parser.add_argument("--lora-r", type=int, default=64)
     parser.add_argument("--lora-alpha", type=float, default=64.0)
     parser.add_argument("--lora-dropout", type=float, default=0.05)
+    parser.add_argument("--full-base-lm", action="store_true", help="Full fine-tune 14L base_lm instead of LoRA on base_lm")
+    parser.add_argument("--lora-feat-encoder", action="store_true", help="Also attach LoRA to PatchEncoder (feat_encoder)")
+    parser.add_argument("--embed-lr-mult", type=float, default=1.0, help="LR multiplier for base_lm.embed_tokens")
+    parser.add_argument("--text-mode", choices=("persian", "phoneme"), default="persian")
+    parser.add_argument("--phoneme-map", type=Path, default=None, help="Optional Negara v7.1 JSONL sidecar path")
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--grad-accum", type=int, default=16)
     parser.add_argument("--max-steps", type=int, default=4500)
@@ -111,7 +144,15 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--require-full-mix", action="store_true",
                         help="Require all four Pashmak sources and the expanded replay set")
+    parser.add_argument("--health-steps", type=int, default=0, help="Check initial updates in the same training run")
+    parser.add_argument("--run-id", default="")
+    parser.add_argument("--first-save", type=int, default=0)
+    parser.add_argument("--validation-per-source", type=int, default=0)
+    parser.add_argument("--coverage", action="store_true")
+    parser.add_argument("--deadline", type=float, default=None, help="Absolute monotonic session cutoff")
     args = parser.parse_args()
+    if args.health_steps < 0 or args.health_steps > args.max_steps:
+        parser.error("health-steps must be between 0 and max-steps")
 
     rank, local_rank, world_size, device = setup_distributed()
     is_main = rank == 0
@@ -141,13 +182,24 @@ def main() -> None:
         alpha=args.lora_alpha,
         dropout=args.lora_dropout,
         trainable_dtype=trainable_dtype,
+        full_base_lm=args.full_base_lm,
+        lora_feat_encoder=args.lora_feat_encoder,
     )
     if args.grad_checkpoint:
         model.set_gradient_checkpointing(True)
 
     start_step = 0
-    if args.resume is not None and args.resume.exists():
+    best_step, best_loss = None, None
+    if args.resume is not None:
+        if args.run_id:
+            meta = json.loads(args.resume.with_suffix(".json").read_text())
+            best_step, best_loss = meta.get("best_step"), meta.get("best_validation_loss")
+            if meta.get("run_id") != args.run_id or meta.get("max_steps") != args.max_steps:
+                raise ValueError("Incompatible checkpoint recipe or schedule")
+
         loaded = load_trainable_state_dict(model, load_file(str(args.resume)))
+        if args.run_id and loaded != sum(p.requires_grad for p in model.parameters()):
+            raise ValueError("Incomplete trainable checkpoint")
         state_file = args.resume.with_suffix(".json")
         if state_file.exists():
             start_step = int(json.loads(state_file.read_text()).get("step", 0))
@@ -159,11 +211,25 @@ def main() -> None:
 
     raw_model = model
     if world_size > 1:
-        model = DDP(model, device_ids=[local_rank] if device.type == "cuda" else None, find_unused_parameters=False)
+        model = DDP(model, device_ids=[local_rank] if device.type == "cuda" else None, find_unused_parameters=False,
+                    gradient_as_bucket_view=True)
 
-    trainable_params = [p for p in model.parameters() if p.requires_grad]
-    optimizer = build_optimizer(trainable_params, lr=args.lr, weight_decay=args.weight_decay, use_8bit=args.use_8bit_adam)
-    scaler = torch.amp.GradScaler("cuda", enabled=use_scaler) if device.type == "cuda" else None
+    embed_params = [
+        p for n, p in model.named_parameters() if p.requires_grad and "base_lm.embed_tokens" in n
+    ]
+    other_params = [
+        p for n, p in model.named_parameters() if p.requires_grad and "base_lm.embed_tokens" not in n
+    ]
+    trainable_params = embed_params + other_params
+    param_groups = [{"params": other_params, "lr": args.lr, "lr_mult": 1.0}]
+    if embed_params:
+        param_groups.append(
+            {"params": embed_params, "lr": args.lr * args.embed_lr_mult, "lr_mult": args.embed_lr_mult}
+        )
+    optimizer = build_optimizer(param_groups, lr=args.lr, weight_decay=args.weight_decay, use_8bit=args.use_8bit_adam)
+    if args.health_steps and args.use_8bit_adam and isinstance(optimizer, torch.optim.AdamW):
+        raise RuntimeError("8-bit AdamW unavailable. Stopping before allocating full optimizer state.")
+    scaler = torch.amp.GradScaler("cuda", enabled=use_scaler, init_scale=256.0 if args.health_steps else 65536.0) if device.type == "cuda" else None
 
     effective_batch = args.batch_size * args.grad_accum * world_size
     dataset = CaramelLatentDataset(
@@ -174,6 +240,9 @@ def main() -> None:
         schedule_seed=args.seed,
         skip_rows=start_step * effective_batch,
         require_full_mix=args.require_full_mix,
+        text_mode=args.text_mode,
+        phoneme_map_path=args.phoneme_map,
+        validation_per_source=args.validation_per_source, coverage=args.coverage,
     )
     sampler = None
     if world_size > 1:
@@ -195,16 +264,37 @@ def main() -> None:
         paired = sum(len(pool) for pool in dataset.by_speaker.values() if len(pool) > 1)
         print(f"Speaker pairing: {paired} eligible clips, {len(dataset.items) - paired} target-only", flush=True)
 
+    if args.health_steps:
+        if len(loader) == 0 and start_step < args.max_steps:
+            raise RuntimeError("Empty training loader")
+        gate = min(args.max_steps, start_step + args.health_steps)
+        if is_main:
+            print(f"[health] Checking {gate-start_step} updates through step {gate} in this run", flush=True)
+    else:
+        gate = None
     model.train()
     optimizer.zero_grad(set_to_none=True)
     t_start = time.monotonic()
+    cutoff = args.deadline or (t_start + args.max_hours * 3600)
     step = start_step
     epoch = 0
     accum = 0
+    micro_count = 0
     run_loss, run_diff, run_stop = 0.0, 0.0, 0.0
     token = os.environ.get("HF_TOKEN") or None
 
     def save_checkpoint(cur_step: int) -> None:
+        nonlocal best_step, best_loss
+        score = None
+        if args.validation_per_source:
+            score = validation_loss(model, dataset.validation_samples, rank, world_size,
+                                    device, args.precision, args.seed + 20000)
+            if not math.isfinite(score):
+                raise FloatingPointError("Nonfinite validation loss")
+            if best_loss is None or score < best_loss:
+                best_step, best_loss = cur_step, score
+            if is_main:
+                print(f"[validation] step={cur_step} loss={score:.6f} best_step={best_step} best_loss={best_loss:.6f}", flush=True)
         if not is_main:
             return
         ckpt_path = args.out_dir / f"ckpt_step_{cur_step:06d}.safetensors"
@@ -214,8 +304,17 @@ def main() -> None:
             json.dumps(
                 {
                     "step": cur_step,
+                    "validation_loss": score,
+                    "best_step": best_step,
+                    "best_validation_loss": best_loss,
+                    "run_id": args.run_id,
+                    "max_steps": args.max_steps,
                     "lora_r": args.lora_r,
                     "lora_alpha": args.lora_alpha,
+                    "full_base_lm": args.full_base_lm,
+                    "lora_feat_encoder": args.lora_feat_encoder,
+                    "text_mode": args.text_mode,
+                    "embed_lr_mult": args.embed_lr_mult,
                     "elapsed_h": round((time.monotonic() - t_start) / 3600.0, 3),
                 },
                 indent=2,
@@ -223,7 +322,26 @@ def main() -> None:
         )
         print(f"[ckpt] Saved {ckpt_path} ({ckpt_path.stat().st_size / 1e6:.1f} MB)", flush=True)
         if args.push_to_hub:
-            push_ckpt_to_hub(args.push_to_hub, ckpt_path, state_path, token)
+            for attempt in range(4):
+                try:
+                    push_ckpt_to_hub(args.push_to_hub, ckpt_path, state_path, token)
+                    break
+                except Exception as exc:
+                    status = getattr(getattr(exc, "response", None), "status_code", None)
+                    if (attempt == 3 or isinstance(exc, PermissionError)
+                            or (status is not None and status < 500 and status not in {408, 429})):
+                        raise
+                    delay = 10 * (2 ** attempt)
+                    print(f"[hub] {type(exc).__name__}, retrying checkpoint in {delay}s", flush=True)
+                    time.sleep(delay)
+            if args.run_id:
+                # Keep only the newest local pair after the next atomic Hub commit succeeds.
+                for prev in args.out_dir.glob("ckpt_step_*.safetensors"):
+                    meta = prev.with_suffix(".json")
+                    if (prev != ckpt_path and meta.exists()
+                            and json.loads(meta.read_text()).get("run_id") == args.run_id):
+                        prev.unlink()
+                        meta.unlink()
 
     stop_early = False
     while step < args.max_steps and not stop_early:
@@ -264,48 +382,94 @@ def main() -> None:
             run_diff += float(out["diff_loss"].detach().item())
             run_stop += float(out["stop_loss"].detach().item())
             accum += 1
+            micro_count += 1
 
             if accum == args.grad_accum:
                 lr = cosine_lr(step, args.warmup_steps, args.max_steps, args.lr, args.min_lr)
                 for pg in optimizer.param_groups:
-                    pg["lr"] = lr
+                    pg["lr"] = lr * pg.get("lr_mult", 1.0)
 
-                if scaler is not None and scaler.is_enabled():
+                scaled = scaler is not None and scaler.is_enabled()
+                if scaled:
                     scaler.unscale_(optimizer)
-                    torch.nn.utils.clip_grad_norm_(trainable_params, args.max_grad_norm)
+                norm = torch.nn.utils.clip_grad_norm_(trainable_params, args.max_grad_norm)
+                if args.health_steps:
+                    # DDP synchronizes gradients. Check rank-local losses as well.
+                    status = torch.tensor([
+                        not all(math.isfinite(v) for v in (run_loss, run_diff, run_stop)),
+                        not math.isfinite(float(norm)), float(norm) == 0,
+                        time.monotonic() >= cutoff,
+                    ], dtype=torch.int32, device=device)
+                    if world_size > 1:
+                        dist.all_reduce(status, op=dist.ReduceOp.MAX)
+                    bad_loss, bad_grad, zero_grad, timed_out = status.tolist()
+                    if bad_loss or zero_grad:
+                        raise FloatingPointError(f"Unhealthy update {step + 1}: invalid loss or zero gradients")
+                    if bad_grad:
+                        if not scaled or scaler.get_scale() <= 1:
+                            raise FloatingPointError(f"Nonfinite gradients at update {step + 1}")
+                        scaler.update(new_scale=scaler.get_scale() / 2)
+                        optimizer.zero_grad(set_to_none=True)
+                        accum = micro_count = 0
+                        run_loss = run_diff = run_stop = 0.0
+                        if is_main:
+                            print(f"[health] FP16 overflow, update skipped. Scale {scaler.get_scale()}", flush=True)
+                        continue
+                if scaled:
                     scaler.step(optimizer)
                     scaler.update()
                 else:
-                    torch.nn.utils.clip_grad_norm_(trainable_params, args.max_grad_norm)
                     optimizer.step()
-
                 optimizer.zero_grad(set_to_none=True)
                 step += 1
                 accum = 0
-
-                if is_main and (step % args.log_every == 0 or step == 1):
-                    denom = args.grad_accum * (args.log_every if step % args.log_every == 0 and step > 1 else 1)
-                    elapsed = time.monotonic() - t_start
-                    print(
-                        f"step {step:5d}/{args.max_steps} | lr={lr:.2e} | "
-                        f"loss={run_loss / denom:.4f} (diff={run_diff / denom:.4f}, stop={run_stop / denom:.4f}) | "
-                        f"elapsed={elapsed / 60:.1f}m",
-                        flush=True,
-                    )
-                    run_loss = run_diff = run_stop = 0.0
-
-                if step % args.save_every == 0:
-                    save_checkpoint(step)
-
-                if (time.monotonic() - t_start) / 3600.0 >= args.max_hours:
+                if step == gate:
+                    # Check updated parameters without allocating a model-sized mask.
+                    bad = torch.zeros((), device=device, dtype=torch.bool)
+                    for p in trainable_params:
+                        bad.logical_or_(~torch.isfinite(p.detach().norm()))
+                    bad = bad.int()
+                    if world_size > 1:
+                        dist.all_reduce(bad, op=dist.ReduceOp.MAX)
+                    if bad.item():
+                        raise FloatingPointError("Nonfinite parameters after initial updates")
+                    if device.type == "cuda":
+                        torch.cuda.synchronize(device)
+                        peak = torch.cuda.max_memory_allocated(device) / 2**30
+                        total = torch.cuda.get_device_properties(device).total_memory / 2**30
+                        print(f"[health] rank={rank} peak allocated {peak:.2f}/{total:.2f} GiB", flush=True)
+                    if world_size > 1:
+                        dist.barrier()
                     if is_main:
-                        print(f"Reached --max-hours ({args.max_hours}h) at step {step}; saving & exiting cleanly.", flush=True)
+                        print(f"[health] PASS at step {step}. Continuing to {args.max_steps} without restart.", flush=True)
+
+                if step % args.log_every == 0 or step == start_step + 1 or (gate and step <= gate):
+                    if is_main:
+                        elapsed = time.monotonic() - t_start
+                        print(
+                            f"step {step:5d}/{args.max_steps} | lr={lr:.2e} | "
+                            f"loss={run_loss / micro_count:.4f} (diff={run_diff / micro_count:.4f}, stop={run_stop / micro_count:.4f}) | "
+                            f"grad={float(norm):.3g} | elapsed={elapsed / 60:.1f}m", flush=True,
+                        )
+                    run_loss = run_diff = run_stop = 0.0
+                    micro_count = 0
+
+                if not args.health_steps:
+                    timeout = torch.tensor(int(time.monotonic() - t_start >= args.max_hours * 3600), device=device)
+                    if world_size > 1:
+                        dist.broadcast(timeout, src=0)
+                    timed_out = timeout.item()
+                if timed_out and gate and step < gate:
+                    raise RuntimeError("Session time limit reached before passing health checks")
+                if step == args.first_save or step % args.save_every == 0 or timed_out or step == args.max_steps:
                     save_checkpoint(step)
+                    if world_size > 1:
+                        dist.barrier()
+                if timed_out or step == args.max_steps:
+                    if timed_out and is_main:
+                        print(f"Time limit reached at step {step}. Rerun to resume.", flush=True)
                     stop_early = True
                     break
-
-    if step > start_step and step % args.save_every != 0 and not stop_early:
-        save_checkpoint(step)
 
     if world_size > 1:
         dist.destroy_process_group()

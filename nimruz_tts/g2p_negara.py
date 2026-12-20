@@ -1,0 +1,514 @@
+"""Clause- and code-switch-preserving Persian G2P frontend powered by Negara v7.1 (Apache-2.0).
+
+Converts normalized Persian text into explicit ASCII phonemes (preserving short vowels,
+Ezafe, punctuation, `<p:200/500/900>` pause tags, and inline English/Latin spans) so
+Caramel-2 can leverage its 37,677 pretrained Latin tokens and native prosodic punctuation.
+
+Example:
+    Input:  "مدل Caramel-2 روی مک‌بوک در 0.2 ثانیه اولین بخش صدا را پخش می‌کند."
+    Output: "modele Caramel-2 ruye makbuk dar sefr momayyez do sAniye avvalin baxSe sedA rA paxS mikonad."
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+import torch
+
+from nimruz_tts.fa_pronunciation import contextual, finish_clause, join_verbs, VERBS, VOCALIZED
+from nimruz_tts.model_torch import PAUSE_TOKENS
+from nimruz_tts.textnorm import normalize_for_tts
+
+DEFAULT_NEGARA_DIR = Path(__file__).resolve().parent.parent / "weights" / "negara-g2p-v7.1"
+
+# Small, indisputable Nimruz lexical fixes layered on top of Negara v7.1's overlay.json.
+NIMRUZ_DEFAULT_OVERRIDES: Dict[str, str] = {
+    "پشمک": "paSmak",
+    "ممیز": "momayyez",
+    "نیمروز": "nimruz",
+    "بریم": "berim",
+    "رفتم": "raftam",
+    "اِ": "e",
+    "خب": "xob",
+}
+
+# Map Persian/Arabic punctuation to ASCII equivalents so Caramel-2's pretrained
+# prosodic punctuation embeddings (commas, questions, exclamations) fire natively.
+_PUNCT_TO_ASCII = str.maketrans({
+    "،": ",",
+    "؟": "?",
+    "؛": ";",
+    "«": '"',
+    "»": '"',
+    "–": "-",
+    "—": "-",
+})
+
+# Split preserving:
+#   1) <p:200> / <p:500> / <p:900> pause tags
+#   2) English / Latin spans (including hyphenated/dotted tokens like Caramel-2, Pashmak-1, v1.5)
+#   3) Clause/sentence punctuation marks
+_PAUSE_ALT = "|".join(re.escape(k) for k in PAUSE_TOKENS)
+# Keep product numbers with the Latin name. Other numbers (including 0.2
+# after a Persian preposition) still go through Persian number expansion.
+_PRODUCT = r"(?i:iphone|ipad|ios|android|python|windows|gpt|caramel|pashmak|rtx)\s+[0-9]+(?:\.[0-9]+)*(?![0-9A-Za-z])"
+_LATIN_WORD = rf"(?:{_PRODUCT}|[A-Za-z][A-Za-z0-9_+]*(?:[.-][A-Za-z0-9_+]+)*)"
+_LATIN_SPAN = rf"{_LATIN_WORD}(?:\s+{_LATIN_WORD})*"
+_PROTECTED = re.compile(rf"({_PAUSE_ALT}|{_LATIN_SPAN})")
+
+
+def normalize_mixed_text(text: str) -> str:
+    """Normalize only the gaps between intact Latin spans and pause tags."""
+    chunks = (part if i % 2 else join_verbs(normalize_for_tts(part))
+              for i, part in enumerate(_PROTECTED.split(text)))
+    return " ".join(filter(None, chunks))
+
+
+
+_PUNCT_SPAN = r"[,.!?;:،؟؛…\"'()\[\]]+"
+_CHUNK_RE = re.compile(rf"({_PAUSE_ALT}|{_LATIN_SPAN}|{_PUNCT_SPAN})")
+_HAS_PERSIAN_RE = re.compile(r"[\u0600-\u06FF\uFB50-\uFDFF\uFE70-\uFEFF]")
+
+# Negara's ASCII phoneme alphabet reserves C=چ, S=ش, Z=ژ, A=آ, x=خ.
+# Leaving raw inline English spans verbatim inside Persian phoneme prompts causes
+# symbol collisions (e.g. "Caramel-2" -> چرامل, "MLX" -> امل خخ).
+# The helpers below convert inline Latin spans into safe Persian-pronunciation
+# Negara phonemes at inference time without touching pure-English text.
+_NUM_WORD_TO_NEGARA: Dict[str, str] = {
+    "صفر": "sefr", "یک": "yek", "دو": "do", "سه": "se", "چهار": "CahAr",
+    "پنج": "panj", "شش": "SeS", "هفت": "haft", "هشت": "haSt", "نه": "noh",
+    "ده": "dah", "یازده": "yAzdah", "دوازده": "davAzdah", "سیزده": "sizdah",
+    "چهارده": "CahArdah", "پانزده": "pAnzdah", "شانزده": "SAnzdah",
+    "هفده": "hefdah", "هجده": "hejdah", "نوزده": "nuzdah",
+    "بیست": "bist", "سی": "si", "چهل": "Cehel", "پنجاه": "panjAh",
+    "شصت": "Sast", "هفتاد": "haftAd", "هشتاد": "haStAd", "نود": "navad",
+    "صد": "sad", "دویست": "devist", "سیصد": "sisad", "چهارصد": "CahArsad",
+    "پانصد": "pAnsad", "ششصد": "SeSsad", "هفتصد": "haftsad",
+    "هشتصد": "haStsad", "نهصد": "nohsad",
+    "هزار": "hezAr", "میلیون": "milyun", "میلیارد": "milyArd", "تریلیون": "terilyun",
+    "و": "o", "ممیز": "momayyez", "منفی": "manfi",
+}
+
+_LETTER_TO_NEGARA: Dict[str, str] = {
+    "a": "ey", "b": "bi", "c": "si", "d": "di", "e": "i", "f": "ef",
+    "g": "ji", "h": "eyC", "i": "Ay", "j": "jey", "k": "key", "l": "el",
+    "m": "em", "n": "en", "o": "o", "p": "pi", "q": "kiyu", "r": "Ar",
+    "s": "es", "t": "ti", "u": "yu", "v": "vi", "w": "dabelyu", "x": "iks",
+    "y": "vAy", "z": "zed",
+}
+
+_LATIN_LEXICON_NEGARA: Dict[str, str] = {
+    "caramel": "kArAmel", "pashmak": "paSmak", "nimruz": "nimruz",
+    "negara": "negArA", "macbook": "makbuk", "iphone": "Ayfon",
+    "ipad": "Aypad", "ios": "Ay o es", "android": "androyd",
+    "python": "pAyton", "pytorch": "pAytorC", "windows": "vindoz",
+    "linux": "linuks", "macos": "mak o es", "google": "gugel",
+    "apple": "apel", "openai": "open ey Ay", "chatgpt": "Cat ji pi ti",
+    "claude": "klod", "gemini": "jeminAy", "deepseek": "dip sik",
+    "whisper": "visper", "telegram": "telegrAm", "instagram": "instAgrAm",
+    "youtube": "yutyub", "whatsapp": "vAtsap", "github": "githAb",
+    "kaggle": "kagel", "colab": "kolab", "huggingface": "hAging feys",
+    "nvidia": "envidiyA", "docker": "dAker", "fastapi": "fast ey pi Ay",
+    "websocket": "vebsoket", "elevenlabs": "eleven labz", "voxcpm": "vAks si pi em",
+    "react": "riakt", "lora": "lorA", "modal": "modAl",
+    "tts": "ti ti es", "stt": "es ti ti", "asr": "ey es Ar",
+    "llm": "el el em", "api": "ey pi Ay", "gpu": "ji pi yu",
+    "cpu": "si pi yu", "mlx": "em el iks", "rtx": "Ar ti iks",
+    "gpt": "ji pi ti", "ai": "ey Ay", "ui": "yu Ay", "ux": "yu iks",
+    "sdk": "es di key", "wav": "veyv", "mp3": "em pi tri",
+    "json": "jeyson", "http": "eyC ti ti pi", "https": "eyC ti ti pi es",
+    "url": "yu Ar el", "ssd": "es es di", "ram": "ram", "vram": "vi ram",
+    "t4": "ti CahAr", "m4": "em CahAr",
+}
+
+_DIGRAPH_RULES: Tuple[Tuple[str, str], ...] = (
+    ("tion", "Sen"),
+    ("sion", "Zen"),
+    ("tch", "C"),
+    ("ch", "C"),
+    ("sh", "S"),
+    ("zh", "Z"),
+    ("ph", "f"),
+    ("th", "t"),
+    ("ck", "k"),
+    ("qu", "kv"),
+    ("ee", "i"),
+    ("oo", "u"),
+    ("ea", "i"),
+    ("ai", "ey"),
+    ("ay", "ey"),
+    ("ow", "o"),
+    ("ou", "Au"),
+    ("gh", ""),
+)
+
+
+def _number_token_to_negara(tok: str) -> str:
+    persian_words = normalize_for_tts(tok).split()
+    return " ".join(_NUM_WORD_TO_NEGARA.get(w, w) for w in persian_words)
+
+
+def _fallback_latin_word_to_negara(word: str) -> str:
+    w = word.lower()
+    if len(w) > 3 and w.endswith("e") and w[-2] not in "aeiouy":
+        w = w[:-1]
+    out: List[str] = []
+    i = 0
+    n = len(w)
+    while i < n:
+        matched = False
+        for src, dst in _DIGRAPH_RULES:
+            if w.startswith(src, i):
+                out.append(dst)
+                i += len(src)
+                matched = True
+                break
+        if matched:
+            continue
+        ch = w[i]
+        nxt = w[i + 1] if i + 1 < n else ""
+        if ch == "c":
+            out.append("s" if nxt in "eiy" else "k")
+        elif ch == "x":
+            out.append("ks")
+        elif ch == "w":
+            out.append("v")
+        elif ch == "q":
+            out.append("k")
+        elif ch == "y":
+            out.append("i" if i == n - 1 else "y")
+        elif ch in "abdefghijklmnoprstuvz":
+            out.append(ch)
+        i += 1
+    res = "".join(out)
+    return re.sub(r"([bcdfghjklmnpqrstvzCSZ])\1+", r"\1", res) or w
+
+
+def _latin_atom_to_negara(atom: str) -> str:
+    low = atom.lower()
+    if low in _LATIN_LEXICON_NEGARA:
+        return _LATIN_LEXICON_NEGARA[low]
+    # Pure integer or decimal (e.g. "2", "15", "3.11", "4090")
+    if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", atom):
+        return _number_token_to_negara(atom)
+    # Version token like v1.5 or v2
+    m_ver = re.fullmatch(r"[vV]([0-9]+(?:\.[0-9]+)*)", atom)
+    if m_ver:
+        parts = [_number_token_to_negara(p) for p in m_ver.group(1).split(".")]
+        return "vi " + " momayyez ".join(parts)
+    # Mixed alpha + trailing digits like "GPT4", "L4", "A100"
+    m_alnum = re.fullmatch(r"([A-Za-z]+)([0-9]+(?:\.[0-9]+)?)", atom)
+    if m_alnum:
+        return f"{_latin_atom_to_negara(m_alnum.group(1))} {_number_token_to_negara(m_alnum.group(2))}"
+    # Dotted multi-part tokens like "Next.js"
+    if "." in atom:
+        return " ".join(_latin_atom_to_negara(p) for p in atom.split(".") if p)
+    # Short all-caps initialism / acronym (no vowels or <=4 uppercase letters)
+    if atom.isupper() and atom.isalpha() and 2 <= len(atom) <= 5:
+        if not any(v in low for v in "aeiou") or len(atom) <= 3:
+            return " ".join(_LETTER_TO_NEGARA[ch] for ch in low)
+    return _fallback_latin_word_to_negara(atom)
+
+
+def latin_to_negara_phonemes(span: str) -> str:
+    """Convert an inline Latin/English span into collision-free Negara Persian phonemes."""
+    out: List[str] = []
+    for word in span.split():
+        for atom in re.split(r"[-_+]+", word):
+            if not atom:
+                continue
+            out.append(_latin_atom_to_negara(atom))
+    return re.sub(r"\s+", " ", " ".join(out)).strip()
+
+
+def surface_words(text: str) -> List[str]:
+    """Dependency-free ZWNJ-preserving word scan matching Negara v7.1's `run_negara_v71.py`."""
+    result: List[str] = []
+    cursor = 0
+    n = len(text)
+    while cursor < n:
+        if text[cursor].isspace():
+            cursor += 1
+            continue
+        is_word = text[cursor] == "\u200c" or unicodedata.category(text[cursor])[0] in {"L", "M", "N"}
+        if not is_word:
+            cursor += 1
+            continue
+        start = cursor
+        cursor += 1
+        while cursor < n and (text[cursor] == "\u200c" or unicodedata.category(text[cursor])[0] in {"L", "M", "N"}):
+            cursor += 1
+        result.append(text[start:cursor])
+    return result
+
+
+def split_preserving_segments(text: str) -> List[Tuple[str, str]]:
+    """Split text into tagged segments: ('persian' | 'pause' | 'latin' | 'punct', content)."""
+    segments: List[Tuple[str, str]] = []
+    for part in _CHUNK_RE.split(text):
+        if not part or not part.strip():
+            continue
+        stripped = part.strip()
+        if stripped in PAUSE_TOKENS:
+            segments.append(("pause", stripped))
+        elif re.fullmatch(_PUNCT_SPAN, stripped):
+            segments.append(("punct", stripped.translate(_PUNCT_TO_ASCII)))
+        elif not _HAS_PERSIAN_RE.search(stripped):
+            segments.append(("latin", stripped))
+        else:
+            segments.append(("persian", stripped))
+    return segments
+
+
+def join_segments(segments: Sequence[Tuple[str, str]]) -> str:
+    """Reassemble phonemized chunks + preserved punctuation/pauses/English with clean spacing."""
+    out: List[str] = []
+    for kind, val in segments:
+        if not val:
+            continue
+        if out and out[-1] in {"(", "["}:
+            out[-1] += val
+        elif kind == "punct":
+            # Attach closing punctuation directly to previous word (no stray leading space)
+            if out and val[0] in ",.!?;:…)]\"'":
+                out[-1] = out[-1] + val
+            else:
+                out.append(val)
+        else:
+            out.append(val)
+    return re.sub(r"\s+", " ", " ".join(out)).strip()
+
+
+def aligned_words(text: str) -> List[str]:
+    """Detached Ezafe in conversational transcripts is part of the previous phone word."""
+    words = []
+    for word in surface_words(text):
+        if word == "ی" and words and words[-1].endswith(("ه", "ا", "و")):
+            words[-1] += "ٔ"
+        else:
+            words.append(word)
+    return words
+
+
+def repeats(tokens: List[str]) -> list[int]:
+    """Lengths of adjacent repeated phrases. Ignore singleton homophones."""
+    return [n for n in range(2, min(len(tokens)//2, 6) + 1)
+            for i in range(len(tokens) - 2*n + 1)
+            if tokens[i] == tokens[i+n] and tokens[i:i+n] == tokens[i+n:i+2*n]]
+
+
+# Stable readings act as landmarks. Check their order even if the total
+# word count looks right. Do not rewrite an unaligned guess in place.
+_LANDMARKS = {
+    "شروع": ("Soru",), "آقا": ("AqA", "AghA"), "سال": ("sAl",),
+    "هزار": ("hezAr",), "من": ("man",), "که": ("ke",),
+    "می‌گم": ("migam",), "برای": ("barAy",), "اما": ("amA", "ammA"),
+    "چون": ("Con",), "ولی": ("vali",), "وقتی": ("vaqti",), "همون": ("hamun",),
+    "خودت": ("xod",), "مدیر": ("modir",), "عامل": ("Amel",),
+    "درصد": ("darsad",), "مدل": ("model",), "دقیقه": ("daqiq",),
+}
+
+
+def skips_landmark(words, tokens):
+    remaining = iter(tokens)
+    for word in words:
+        if word in _LANDMARKS and not any(t.startswith(_LANDMARKS[word]) for t in remaining):
+            return True
+    return False
+
+
+def suspect(text: str, phones: str) -> bool:
+    # A real repeated phrase has corresponding source words. Do not deduplicate
+    # text or generated phones blindly. A separate Ezafe ی often fuses.
+    words = aligned_words(text)
+    n = len(words)
+    tokens = phones.split()
+    m = len(tokens)
+    if n >= 5 and skips_landmark(words, tokens):
+        return True
+    if n > 2 and (m != n or len(set(tokens)) < m):
+        if repeats(tokens) != repeats(words):
+            return True
+    return (not phones or not phones.isascii() or m > n + (n >= 8)
+            or (m > n and any(a == b for a, b in zip(tokens, tokens[1:])))
+            or m < n - max(1, n // 10)
+            or len(phones) > max(22, 2 * len(text) + 5))
+
+
+class NegaraG2P:
+    """Batched, clause-preserving wrapper around `Reza2kn/negara-g2p-clean-v7.1`."""
+
+    def __init__(
+        self,
+        checkpoint_dir: str | Path = DEFAULT_NEGARA_DIR,
+        device: str = "cpu",
+        num_beams: int = 1,
+        custom_overrides: Optional[Dict[str, str]] = None,
+    ) -> None:
+        from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+
+        self.checkpoint_dir = Path(checkpoint_dir)
+        self.device = torch.device(device)
+        self.num_beams = int(num_beams)
+        self.custom_overrides: Dict[str, str] = dict(NIMRUZ_DEFAULT_OVERRIDES)
+        if custom_overrides:
+            self.custom_overrides.update(custom_overrides)
+
+        self.tokenizer = AutoTokenizer.from_pretrained(self.checkpoint_dir, local_files_only=True)
+        self.model = AutoModelForSeq2SeqLM.from_pretrained(
+            self.checkpoint_dir, local_files_only=True
+        ).to(self.device).eval()
+
+        # Load official v7.1 exact-match repair overlay
+        self.overlay_rules: Dict[Tuple[str, str], str] = {}
+        overlay_path = self.checkpoint_dir / "overlay.json"
+        if overlay_path.exists():
+            data = json.loads(overlay_path.read_text(encoding="utf-8"))
+            self.overlay_rules = {
+                (row["surface"], row["raw"]): row["target"] for row in data.get("rules", [])
+            }
+
+    def _apply_overlay(self, persian_chunk: str, raw_phones: str) -> str:
+        phone_words = raw_phones.split()
+        surfaces = aligned_words(persian_chunk)
+        # Negara sometimes fuses Ezafe and the next indefinite article into
+        # one token. Restore the word boundary only for this known alignment.
+        if len(phone_words) + 1 == len(surfaces):
+            for i, word in enumerate(phone_words):
+                if word == "darbAreyeye" and surfaces[i:i+2] == ["درباره", "یه"]:
+                    phone_words[i:i+1] = ["darbAreye", "ye"]
+                    break
+        # Only collapse a trailing echo when word counts and source agree.
+        if (len(phone_words) == len(surfaces) + 1 and len(surfaces) >= 2
+                and phone_words[-1] == phone_words[-2] and surfaces[-1] != surfaces[-2]):
+            phone_words.pop()
+        if len(phone_words) != len(surfaces):
+            return raw_phones
+        # Equal counts can hide substitutions at the beginning and end of a
+        # span. Never stamp a known verb onto an unrelated phone word.
+        repaired: List[str] = []
+        for i, (surf, phone) in enumerate(zip(surfaces, phone_words)):
+            value = self.overlay_rules.get((surf, phone), phone)
+            if surf in VERBS and not phone.startswith(("mi", "ne", "mI")):
+                repaired.append(value)
+                continue
+            if surf in self.custom_overrides:
+                base = self.custom_overrides[surf]
+                # Keep an existing Ezafe on brand names when it is the only difference.
+                repaired.append(value if surf in {"پشمک", "نیمروز"} and value == base + "e" else base)
+            else:
+                repaired.append(contextual(surfaces, i, value))
+        return " ".join(repaired)
+
+    @torch.inference_mode()
+    def _decode(self, spans, batch_size, beams):
+        ordered = sorted(dict.fromkeys(spans), key=lambda s: len(s.encode()))
+        for start in range(0, len(ordered), batch_size):
+            texts = ordered[start:start + batch_size]
+            encoded = self.tokenizer(texts, return_tensors="pt", padding=True,
+                                     add_special_tokens=False).to(self.device)
+            limit = min(512, max(32, int(encoded.input_ids.shape[1] * 1.4) + 16))
+            kwargs = {"early_stopping": True} if beams > 1 else {}
+            ids = self.model.generate(**encoded, max_new_tokens=limit, num_beams=beams, **kwargs)
+            for text, raw in zip(texts, self.tokenizer.batch_decode(ids, skip_special_tokens=True)):
+                yield text, self._apply_overlay(text, raw.strip())
+
+    def phonemize_persian_spans(self, spans: Sequence[str], batch_size: int = 64) -> List[str]:
+        """Retry suspect alignments, then split only unresolved clauses at word boundaries."""
+        isolated = {"او": "ou", "با": "bA", "از": "az", "به": "be", "روی": "ruye", "برای": "barAye",
+                    "در": "dar", "و": "o", **VERBS, **VOCALIZED, **self.custom_overrides}
+        cache = {s: isolated[s] for s in spans if s in isolated}
+        pending = list(dict.fromkeys(s for s in spans if s not in cache))
+        # Very long text can exceed the 512-byte decoder limit even without a loop.
+        pieces = {}
+        while pending:
+            todo = [s for s in pending if (len(s.encode()) <= 440 and len(s.split()) <= 24) or len(s.split()) == 1]
+            cache.update(self._decode(todo, batch_size, self.num_beams))
+            retry = [s for s in todo if suspect(s, cache[s])]
+            if self.num_beams < 5:
+                for s, phones in self._decode(retry, max(1, batch_size // 5), 5):
+                    n = len(aligned_words(s))
+                    if not suspect(s, phones) or abs(len(phones.split()) - n) < abs(len(cache[s].split()) - n):
+                        cache[s] = phones
+            children = {}
+            for s in pending:
+                if s in cache and not suspect(s, cache[s]):
+                    continue
+                words = s.split()
+                if len(words) < 2:
+                    continue
+                mid = len(words) // 2
+                cuts = range(max(1, mid-3), min(len(words), mid+4))
+                cut = min(cuts, key=lambda i: (words[i] not in {"و", "اما", "که", "ولی", "چون"}, abs(i-mid)))
+                pair = (" ".join(words[:cut]), " ".join(words[cut:]))
+                pieces[s] = pair
+                for part in pair:
+                    if part in isolated:
+                        cache[part] = isolated[part]
+                    elif part not in cache:
+                        children[part] = None
+            pending = list(children)
+
+        def rebuild(s):
+            if s not in pieces:
+                return cache[s]
+            joined = " ".join(map(rebuild, pieces[s]))
+            return self._apply_overlay(s, joined)
+
+        return [finish_clause(aligned_words(s), rebuild(s)) for s in spans]
+
+    def convert_batch(
+        self,
+        texts: Sequence[str],
+        normalize: bool = True,
+        batch_size: int = 64,
+        phonemize_latin: bool = False,
+    ) -> List[str]:
+        """Convert Persian (or mixed FA-EN) sentences into phonemic ASCII with preserved prosody.
+
+        When ``phonemize_latin=True`` and a sentence contains Persian text, inline Latin/English
+        spans are mapped to collision-free Negara phonemes (preventing raw ``C``->چ / ``x``->خ
+        misreadings in Persian phoneme mode) while pure-English inputs pass through untouched.
+        """
+        all_segments: List[List[Tuple[str, str]]] = []
+        persian_spans: List[str] = []
+        is_persian_row: List[bool] = []
+
+        for raw in texts:
+            row_has_fa = has_persian(raw)
+            is_persian_row.append(row_has_fa)
+            norm = normalize_mixed_text(raw) if normalize else raw
+            segs = split_preserving_segments(norm)
+            all_segments.append(segs)
+            for kind, val in segs:
+                if kind == "persian":
+                    persian_spans.append(val)
+
+        phonemized = self.phonemize_persian_spans(persian_spans, batch_size=batch_size)
+        it = iter(phonemized)
+
+        results: List[str] = []
+        for segs, row_has_fa in zip(all_segments, is_persian_row):
+            rebuilt = []
+            for kind, val in segs:
+                if kind == "persian":
+                    rebuilt.append(("persian", next(it)))
+                elif kind == "latin" and phonemize_latin and row_has_fa:
+                    rebuilt.append(("latin", latin_to_negara_phonemes(val)))
+                else:
+                    rebuilt.append((kind, val))
+            results.append(join_segments(rebuilt))
+        return results
+
+    def convert(self, text: str, normalize: bool = True, phonemize_latin: bool = False) -> str:
+        return self.convert_batch(
+            [text], normalize=normalize, batch_size=1, phonemize_latin=phonemize_latin
+        )[0]
+
+
+def has_persian(text: str) -> bool:
+    return bool(_HAS_PERSIAN_RE.search(text))

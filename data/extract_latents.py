@@ -190,7 +190,7 @@ def iter_hf_parquets(
     pending = [f for f in matched if f not in done_set]
     print(f"[{source_name}] Matched {len(matched)} parquet files in {repo_id} ({len(matched) - len(pending)} already done, {len(pending)} remaining)", flush=True)
 
-    for fi, rel in enumerate(pending):
+    for rel in pending:
         with tempfile.TemporaryDirectory(prefix="nimruz_pq_") as tmp:
             local_pq = hf_hub_download(repo_id, rel, repo_type="dataset", local_dir=tmp, token=token)
             pf = pq.ParquetFile(local_pq)
@@ -216,7 +216,7 @@ def iter_hf_parquets(
                     except Exception:
                         continue
                     spk = str(r.get(speaker_col)) if speaker_col and r.get(speaker_col) is not None else f"{source_name}_spk0"
-                    cid = str(r.get(id_col)) if id_col and r.get(id_col) is not None else f"{source_name}_{fi:03d}_{row_idx:06d}"
+                    cid = str(r.get(id_col)) if id_col and r.get(id_col) is not None else f"{source_name}_{matched.index(rel):03d}_{row_idx:06d}"
                     yield {
                         "id": f"{source_name}:{cid}",
                         "source": source_name,
@@ -230,6 +230,65 @@ def iter_hf_parquets(
                     }
         if on_file_done is not None:
             on_file_done(rel)
+
+
+def sidon_records(tf, source: str, rel: str) -> Iterator[dict]:
+    """Read adjacent WebDataset members, keeping at most one recording in memory."""
+    def unpack(stem, entry):
+        meta = entry.get("meta", {})
+        if "audio" not in entry:
+            return
+        uid = f"{source}:{rel}:{stem}"
+        if source == "yodas2_sidon":
+            u = meta.get("utterances") or {}
+            if isinstance(u, dict):
+                segments = zip(u.get("start", []), u.get("end", []), u.get("text", []), strict=True)
+            else:
+                segments = ((e["start"], e["end"], e["text"]) for e in u)
+            speaker = "unknown"
+        else:
+            text = entry.get("txt") or meta.get("sentence") or meta.get("text") or meta.get("transcript")
+            segments = [(0, None, text)]
+            speaker = meta.get("client_id") or meta.get("speaker_id") or "unknown"
+        with sf.SoundFile(io.BytesIO(entry["audio"])) as audio:
+            sr = audio.samplerate
+            for i, (start, end, text) in enumerate(segments):
+                if not isinstance(text, str) or not re.search(r"[آ-ی]", text):
+                    continue
+                if source == "yodas2_sidon" and end is None:
+                    continue
+                lo = round(float(start) * sr)
+                hi = len(audio) if end is None else round(float(end) * sr)
+                if lo < 0 or hi > len(audio) + sr // 20 or lo >= min(hi, len(audio)):
+                    continue
+                audio.seek(lo)
+                yield dict(id=f"{uid}:{i}", source=source, speaker=f"{source}:{speaker}",
+                           text=text.strip(), text_harakat="", style="", lang="fa",
+                           wav=audio.read(hi - lo, dtype="float32"), sr=sr,
+                           recording_id=str(meta.get("video_id") or stem),
+                           start_sec=lo / sr, end_sec=min(hi, len(audio)) / sr)
+
+    current, entry = None, {}
+    for member in tf:
+        if not member.isfile():
+            continue
+        match = re.match(r"^(.+?)\.(metadata\.json|json|txt|flac|wav|mp3|ogg)$", member.name)
+        if not match:
+            continue
+        stem, ext = match.groups()
+        if stem != current:
+            if current is not None:
+                yield from unpack(current, entry)
+            current, entry = stem, {}
+        raw = tf.extractfile(member).read()
+        if ext.endswith("json"):
+            entry["meta"] = json.loads(raw)
+        elif ext == "txt":
+            entry["txt"] = raw.decode().strip()
+        else:
+            entry["audio"] = raw
+    if current is not None:
+        yield from unpack(current, entry)
 
 
 def iter_sidon_webdataset(
@@ -254,47 +313,17 @@ def iter_sidon_webdataset(
     pending = [f for f in matched if f not in done_set]
     print(f"[{source_name}] Matched {len(matched)} WebDataset shards in {repo_id} ({len(matched) - len(pending)} already done, {len(pending)} remaining)", flush=True)
 
-    for fi, rel in enumerate(pending):
+    for rel in pending:
         with tempfile.TemporaryDirectory(prefix="nimruz_wds_") as tmp:
             local_tar = hf_hub_download(repo_id, rel, repo_type="dataset", local_dir=tmp, token=token)
-            grouped: Dict[str, dict] = {}
-            with tarfile.open(local_tar, "r:*") as tf:
-                for m in tf:
-                    if not m.isfile():
-                        continue
-                    stem, _, ext = m.name.partition(".")
-                    entry = grouped.setdefault(stem, {})
-                    raw = tf.extractfile(m).read()
-                    if ext in ("flac", "wav", "mp3", "ogg"):
-                        entry["audio"] = raw
-                    elif ext == "json":
-                        entry["meta"] = json.loads(raw.decode("utf-8"))
-                    elif ext == "txt":
-                        entry["txt"] = raw.decode("utf-8").strip()
-
-            for stem, entry in grouped.items():
-                if "audio" not in entry:
-                    continue
-                meta = entry.get("meta", {})
-                text = entry.get("txt") or meta.get("sentence") or meta.get("text") or ""
-                if not text:
-                    continue
-                try:
-                    wav, sr = _decode_audio_bytes(entry["audio"])
-                except Exception:
-                    continue
-                spk = str(meta.get("client_id") or meta.get("speaker_id") or meta.get("video_id") or f"sh{fi}")
-                yield {
-                    "id": f"{source_name}:{stem}",
-                    "source": source_name,
-                    "speaker": f"{source_name}:{spk}",
-                    "text": text,
-                    "text_harakat": "",
-                    "style": "",
-                    "lang": "fa",
-                    "wav": wav,
-                    "sr": sr,
-                }
+            count = 0
+            with tarfile.open(local_tar, "r|*") as tf:
+                for item in sidon_records(tf, source_name, rel):
+                    count += 1
+                    yield item
+            if not count:
+                raise ValueError(f"{rel} yielded no audio/text pairs. Check archive schema.")
+            print(f"[{source_name}] {rel}: {count} utterances decoded", flush=True)
         if on_file_done is not None:
             on_file_done(rel)
 
@@ -341,7 +370,7 @@ def build_source_iterator(
     if source == "cv22_sidon":
         return iter_sidon_webdataset(
             "sarulab-speech/commonvoice22_sidon",
-            ["fa/train-*.tar.gz", "fa/validation-*.tar.gz"],
+            ["fa/train-*.tar.gz"],
             "cv22_sidon",
             token=token,
             max_files=max_files,
@@ -351,7 +380,7 @@ def build_source_iterator(
     if source == "yodas2_sidon":
         return iter_sidon_webdataset(
             "sarulab-speech/yodas2_sidon",
-            ["fa/*.tar.gz", "fa000/*.tar.gz"],
+            ["fa/train-*.tar.gz", "fa000/train-*.tar.gz"],
             "yodas2_sidon",
             token=token,
             max_files=max_files,
@@ -411,13 +440,17 @@ def main() -> None:
 
         _api = HfApi(token=token)
         _api.create_repo(args.push_to_hub, repo_type="dataset", private=True, exist_ok=True)
-        remote_files = set(_api.list_repo_files(args.push_to_hub, repo_type="dataset"))
+        snapshot = _api.dataset_info(args.push_to_hub)
+        if not snapshot.private:
+            raise RuntimeError("Refusing to upload latent data to a public repository")
+        revision = snapshot.sha
+        remote_files = {f.rfilename for f in snapshot.siblings}
 
     buffer: List[dict] = []
     saved_refs: List[Tuple[float, str]] = []
 
     def flush_shard(src_tag: str, shard_num: int, src_manifest_path: Path, completed: set) -> int:
-        nonlocal buffer
+        nonlocal buffer, revision
         if not buffer:
             return shard_num
         shard_name = f"shard_{src_tag}_{shard_num:05d}.pt"
@@ -439,6 +472,7 @@ def main() -> None:
                     "n_patches": int(item["latents"].shape[0]),
                     "hnr": item["hnr"],
                 }
+                meta.update(item.get("provenance", {}))
                 mf.write(json.dumps(meta, ensure_ascii=False) + "\n")
         print(f"Wrote {shard_name} ({len(buffer)} clips, {shard_path.stat().st_size / 1e6:.1f} MB)", flush=True)
         if args.push_to_hub:
@@ -447,9 +481,15 @@ def main() -> None:
             api = HfApi(token=token)
             prog_path = args.out_dir / f"progress_{src_tag}.json"
             prog_path.write_text(json.dumps({"completed_files": sorted(completed)}, indent=2), encoding="utf-8")
-            api.upload_file(path_or_fileobj=str(shard_path), path_in_repo=shard_name, repo_id=args.push_to_hub, repo_type="dataset")
-            api.upload_file(path_or_fileobj=str(src_manifest_path), path_in_repo=f"manifest_{src_tag}.jsonl", repo_id=args.push_to_hub, repo_type="dataset")
-            api.upload_file(path_or_fileobj=str(prog_path), path_in_repo=f"progress_{src_tag}.json", repo_id=args.push_to_hub, repo_type="dataset")
+            from huggingface_hub import CommitOperationAdd
+            result = api.create_commit(
+                repo_id=args.push_to_hub, repo_type="dataset", parent_commit=revision,
+                commit_message=f"Append {shard_name} and resume metadata",
+                operations=[CommitOperationAdd(path_in_repo=f.name, path_or_fileobj=str(f))
+                            for f in (shard_path, src_manifest_path, prog_path)],
+            )
+            revision = result.oid
+            print(f"Committed {shard_name} at {revision}", flush=True)
         buffer = []
         return shard_num + 1
 
@@ -556,6 +596,7 @@ def main() -> None:
                         "text_harakat": raw_item.get("text_harakat", ""),
                         "dur": round(dur, 3),
                         "hnr": round(metrics["hnr"], 4),
+                        "provenance": {k: raw_item[k] for k in ("recording_id", "start_sec", "end_sec") if k in raw_item},
                         "latents": patches,
                     }
                 )
@@ -573,7 +614,11 @@ def main() -> None:
                 if len(buffer) >= args.shard_size:
                     src_shard_num = flush_shard(src, src_shard_num, src_manifest_path, completed_files)
         except Exception as exc:
-            print(f"[{src}] Skipping remaining items due to error: {exc}", flush=True)
+            # Only tolerate missing access to optional input corpora. Upload failures must stop.
+            from huggingface_hub.errors import GatedRepoError
+            if not isinstance(exc, GatedRepoError) or src not in ("cv22_sidon", "yodas2_sidon"):
+                raise
+            print(f"[{src}] Gated dataset unavailable. Check access for HF_TOKEN.", flush=True)
 
         src_shard_num = flush_shard(src, src_shard_num, src_manifest_path, completed_files)
         print(f"[{src}] Done: added {kept}/{checked} new clips (total {kept_sec / 3600:.2f}h)", flush=True)
@@ -589,12 +634,9 @@ def main() -> None:
 
         api = HfApi(token=token)
         api.create_repo(args.push_to_hub, repo_type="dataset", private=True, exist_ok=True)
-        api.upload_file(
-            path_or_fileobj=str(args.out_dir / "silence_patch.pt"),
-            path_in_repo="silence_patch.pt",
-            repo_id=args.push_to_hub,
-            repo_type="dataset",
-        )
+        if "silence_patch.pt" not in remote_files:
+            api.upload_file(path_or_fileobj=str(args.out_dir / "silence_patch.pt"),
+                            path_in_repo="silence_patch.pt", repo_id=args.push_to_hub, repo_type="dataset")
         for _, ref_path in saved_refs:
             p = Path(ref_path)
             if p.exists():
@@ -604,7 +646,7 @@ def main() -> None:
                     repo_id=args.push_to_hub,
                     repo_type="dataset",
                 )
-        print(f"Pushed latent shards + ref_clips to https://huggingface.co/datasets/{args.push_to_hub}")
+        print(f"Private dataset revision: {api.dataset_info(args.push_to_hub).sha}")
 
 
 if __name__ == "__main__":

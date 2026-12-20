@@ -1,0 +1,51 @@
+# Category, sentence and expected contiguous tokens. Targeted regression checks only.
+verb	تو چرا اینجا کار میکنی؟	mikoni
+verb	من نمی‌خوام عجله کنم.	nemixAm
+verb	فکر کنم بتونیم با هم بریم.	berim
+verb	ما می‌خوایم فردا حرکت کنیم.	mixAym
+verb	فردا می تونم ببینمت؟	mitunam
+verb	من نمی‌دونم کجا رفت.	nemidunam
+verb	داداشم می‌گه عجله کن.	mige
+verb	تا برگردی می‌رم خرید.	miram
+verb	چرا نمیای بیرون؟	nemiyAy
+verb	اون‌ها می‌تونن بیان.	mitunan
+verb	اگه بشه می‌ریم شمال.	mirim
+verb	دارم میام سمتت.	miyAm
+verb	اینجا نمی‌شه نشست.	nemiSe
+verb	چرا زنگ نمی‌زنی؟	nemizani
+verb	برادرم هر روز می‌رود.	miravad
+verb	این خبر منتشر می‌شود.	miSavad
+verb	هیچ کس نمی‌تواند وارد شود.	nemitavAnad
+contrast	کره را از یخچال بردار.	kare
+contrast	کره زمین به دور خورشید می‌چرخد.	koreye zamin
+contrast	تیم کره جنوبی بازی کرد.	koreye jonubi
+contrast	این گل سرخ زیباست.	gole sorx
+contrast	کفش من پر از گل و لای شد.	gel o lAy
+contrast	من از این پل رد شدم.	pol
+contrast	پل عابر پیاده خلوت بود.	pole
+contrast	او با علم و دانش پیش رفت.	elm
+contrast	پرچم و علم را دیدم.	alam
+contrast	آن مرد هنوز زنده است.	mard
+contrast	او دیروز مرد.	mord
+contrast	این کتاب را بخوان.	ketAb
+contrast	روی میز یک کِرم کوچک بود.	kerme
+contrast	کَرم و بخشش ارزشمند است.	karam
+contrast	کِتابِ من کجاست؟	ketAbe
+contrast	گُل را بو کن.	gol
+contrast	گِل را از روی زمین پاک کن.	gel
+contrast	شیر آب را ببند.	Sire Ab
+contrast	آنها به سفر رفتند.	safar
+numbers	صفر ممیز پنج درصد رشد داشت.	sefr momayyez
+numbers	فقط ۹ درصد باقی مانده.	noh darsad
+numbers	نه، من نبودم.	na
+numbers	قیمت آن دویست هزار تومان است.	hezAr tumAn
+numbers	درصد خطا ۰٫۲ بود.	sefr momayyez
+numbers	عدد صفر را بخوانید.	sefr
+pause	خب... <p:200> دوباره شروع کنیم.	xob... <p:200>
+pause	اِ... <p:500> جدی می‌گی؟	e... <p:500>
+mixed	نسخه v1.5 با GPT-4 کار می‌کند.	v1.5 bA GPT-4
+mixed	روی iPhone 15 تست کردیم.	ruye iPhone 15
+mixed	از OpenAI API استفاده کردم.	az OpenAI API
+mixed	با Python 3.11 و RTX 4090 کار می‌کنیم.	bA Python 3.11 o RTX 4090
+mixed	سلام! How are you today?	How are you today?
+mixed	این فایل را با C++ ساختم.	C++

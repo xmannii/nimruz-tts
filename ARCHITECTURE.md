@@ -27,10 +27,10 @@
 
 ## 2. Empirical Persian Tokenizer Audit
 
-Direct inspection of `weights/caramel-2/tokenizer.json`:
-- **38** tokens contain Arabic/Persian Unicode chars: 25 single letters (`ا ل م ر ن و ت د ب ه س ی ع ف ق ح ج ش خ ز ص ک ط ي ك أ ة`), 6 bigrams (`ال ▁ال ▁م ▁ب ▁و ان`), and **ZWNJ (`\u200c`) as a single dedicated token**.
+Direct inspection of `weights/caramel-2/tokenizer.json` (73,448 total tokens):
+- **Token distribution:** **37,677 Latin**, **28,322 CJK**, and only **38** Arabic/Persian Unicode tokens: 25 single letters (`ا ل م ر ن و ت د ب ه س ی ع ف ق ح ج ش خ ز ص ک ط ي ك أ ة`), 6 bigrams (`ال ▁ال ▁م ▁ب ▁و ان`), and **ZWNJ (`\u200c`) as a single dedicated token**.
 - `پ`, `چ`, `ژ`, `گ`, `آ`, `ذ`, `ض`, `ظ`, `ث`, `غ`, Persian digits `۰–۹`, and Harakat (`َ ِ ُ ّ ْ`) hit **256 UTF-8 byte fallback tokens** (2 tokens per character, zero `<unk>`).
-- **Consequence:** Character/byte-level granularity is actually cleaner for TTS grapheme-to-acoustic alignment, **provided `base_lm.embed_tokens` is unfrozen** during fine-tuning.
+- **Empirical Run 3A lesson (why raw Persian script plateaus on a 14L LM):** Raw Persian averages **5.18–6.31 tokens/word** (`پژوهشگران` = 12 UTF-8 byte/char tokens) vs English **1.25 tokens/word**. Even with `embed_tokens` unfrozen and 4,500 steps of LoRA (`r=64`), the shallow 14-layer `base_lm` spends early layers reassembling UTF-8 bytes and guessing unwritten short vowels (*Harakat*/*Ezafe*), leaving persistent slips on unvocalized words (`صفر→سفر`) and inline English (`Caramel-2→کرملی`). This directly motivated the **Pashmak-2** Negara v7.1 ASCII-phoneme frontend + full `base_lm` fine-tuning design (Section 5).
 
 ---
 
@@ -61,14 +61,43 @@ Our Pashmak-1 setup (`nimruz_tts/lora.py`, `train/dataset.py`, `train/train_cara
   - Standardizes Arabic/Persian glyphs (`ي→ی`, `ك→ک`, presentation forms, ZWNJ).
   - **Preserves** `<p:200/500/900>` pause tags, expressive punctuation, Latin/English words (`Caramel-2`), and optional Harakat (`َ ِ ُ ّ`).
   - Deterministically expands Jalali & Gregorian dates, clocks/times (`15:30 → پانزده و نیم`), percentages, decimals, negative numbers, currency/commas, and leading-zero codes into spoken Persian words.
-- **v1 → v1.5 Pronunciation Roadmap:**
-  - **v1 (current):** Plain normalized Persian text (`text` column). Fast data extraction; infers short vowels & *Ezafe* from context.
-  - **v1.5 upgrade (if eval shows Ezafe/homograph slips):** Run `MahtaFetrat/Homo-GE2PE-Persian` offline on manifest *texts only* (~20 min, zero audio re-extraction) into `text_harakat`; `train/dataset.py` ALREADY supports stochastic mixing (50% plain / 35% full Harakat / 15% partial Ezafe)!
-  - **v1.5 code-switching & flagship voices:** Add 15–30 min of clean studio colloquial Persian + FA–EN mixed sentences in a 500–1,000-step polish stage.
+- **v1 → v2 Pronunciation Roadmap:**
+  - **v1 (Run 3A, completed 4,500 steps):** Plain normalized Persian text (`text` column) + 210-layer LoRA (`r=64`). Proved strong natural prosody and clean pure-Persian sentences (`01–05`), while exposing the raw UTF-8 byte-tokenization and unwritten short-vowel bottleneck on `06` (`Caramel-2`, `صفر`).
+  - **v2 (Pashmak-2, built & verified locally — see Section 5):** Replace raw Persian input with **Negara v7.1 ASCII phonemes** + **full 14-layer `base_lm` fine-tuning** on RTX 4090 BF16.
+  - **v2.5 flagship voices & code-switching:** Add 15–30 min of clean studio colloquial Persian + FA–EN mixed sentences in a short polish stage, plus 5–10 consented baked voices.
 
 ---
 
-## 5. Production API & Deployment (Closed-Source Commercial)
+## 5. Pashmak-2 Architecture (`Negara v7.1` Phonemic Frontend + Full `base_lm` FT)
+
+Designed after Run 3A to eliminate both the raw-script tokenizer tax and the shallow-LoRA pronunciation ceiling while staying 100% Apache-2.0 / commercially clean:
+
+### 5.1 Clause-Preserving G2P Frontend (`nimruz_tts/g2p_negara.py`)
+- **Model:** [`Reza2kn/negara-g2p-clean-v7.1`](https://huggingface.co/Reza2kn/negara-g2p-clean-v7.1) (**Apache-2.0**, `32.3 MB`, 2L/2L micro-ByT5, cached in `weights/negara-g2p-v7.1/`).
+- The R4 frontend first protects pause tags and Latin spans, including version strings and selected product numbers. It normalizes the Persian gaps with vowel marks retained. Training and audition use the same converter.
+- `nimruz_tts/fa_pronunciation.py` handles common colloquial verb endings, explicit vowels, selected contextual readings and narrow lexical repairs. The rules depend on transcript spelling. Missing Ezafe, ambiguous colloquialisms and names remain possible.
+- Greedy decoding runs first. Suspicious word counts trigger a five-beam retry, followed by clause splitting for unresolved cases. This costs more than greedy decoding alone. Throughput on the training GPU remains unmeasured.
+- Run `python -m scripts.check_g2p` for the targeted checks. Add `--data-dir <snapshot>` for a seeded sample of transcripts. Expected fragments exercise specific regressions. Native-speaker assessment of full sentences and synthesized speech is separate.
+
+### 5.2 Phoneme labels from existing latents
+- Run `python -m data.phonemize_manifests --data-dir <snapshot>` to build `phonemes_negara_v71_r4.jsonl`. Resume uses transcript hashes. Interrupted writes use a .partial file. Extreme alignment mismatches stop publication and produce a local .review.tsv. Inspect the original text and recording before editing the corresponding pending entries, then rerun.
+- In phoneme mode the loader checks all Persian IDs, duplicate labels, empty labels and available transcript hashes. English replay stays unchanged. The original Persian text mode remains available for comparison.
+
+### 5.3 Full 14-Layer `base_lm` Fine-Tuning (`--full-base-lm`)
+- **Trainable split (`nimruz_tts/lora.py`, `train/train_caramel.py`):**
+  - **Full BF16/FP32 unfreeze:** Entire 14-layer `base_lm` (all attention, MLP, norms, `embed_tokens`) + `fsq_layer` (STE) + `stop_proj`/`stop_head` + cross-projections.
+  - **LoRA (`r=64, α=64`) preserved on acoustics:** 112 LoRA layers on `residual_lm` (28) + `feat_decoder.estimator` / `LocDiT` (84) so Caramel-2's studio 48 kHz timbre & flow-matching decoder stay rock-solid (optional `--lora-feat-encoder` flag also available).
+  - **Parameter & checkpoint footprint:** **593,499,648 trainable params** (~51.5% of 1.15B), **~1,187 MB** BF16 checkpoint.
+  - **Differential LR:** `--lr 6e-5 --min-lr 6e-6 --embed-lr-mult 2.0` (1.2e-4 on `embed_tokens`, 6e-5 on transformer/LoRA blocks).
+  - **Dtype safety (`nimruz_tts/model_torch.py`):** Per-submodule weight dtype casts (`enc_dtype`, `lm_dtype`, `res_dtype`, `dit_dtype`) handle mixed FP32/BF16 boundaries cleanly.
+  - **Drop-in export (`train/export_mlx.py`):** Auto-detects `full_base_lm` from checkpoint metadata, writes updated `base_lm` weights directly and merges the 112 acoustic LoRAs into the exact same standalone **2.20 GB `model.safetensors`** (zero inference code changes; only prepend `NegaraG2P` before `CaramelEngine.generate`).
+- **RTX 4090 (24 GB BF16) launcher (`scripts/train_rtx4090_v2.sh`):**
+  - Fits in ~14–16 GB VRAM (`batch=2 × grad_accum=8`, `eff_bs=16`, `--precision bf16`, `--grad-checkpoint`, `--use-8bit-adam`).
+  - Projected speed: **~0.8–1.2 s/step** (~3.5–5× faster than Kaggle `2× T4`): 4,500 steps in **~1.1–1.5h (~\$0.65 at \$0.51/hr)**, 9,000 steps (~2.5 epochs) in **~2.5–3h (~\$1.50)**.
+
+---
+
+## 6. Production API & Deployment (Closed-Source Commercial)
 
 - **8 GB NVIDIA RTX GPU (e.g., RTX 4060 / 3070):**
   - **BF16/FP16:** `~3.8 GB` VRAM (`best_of=1` streaming) / `~4.8 GB` (`best_of=4` or 4 concurrent). **~150–250 ms TTFB**, **2.5–4× faster than real time**.

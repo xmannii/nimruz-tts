@@ -34,6 +34,13 @@ def main() -> None:
     parser.add_argument("--best-of", type=int, default=2)
     parser.add_argument("--steps", type=int, default=16)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--text-mode", choices=("persian", "phoneme"), default="persian")
+    parser.add_argument("--negara-dir", type=Path, default=ROOT / "weights/negara-g2p-v7.1")
+    parser.add_argument(
+        "--no-phonemize-latin",
+        action="store_true",
+        help="Keep raw inline English spans verbatim in phoneme mode instead of mapping to Negara phonemes",
+    )
     args = parser.parse_args()
 
     py = sys.executable
@@ -83,12 +90,22 @@ def main() -> None:
 
     # 3. Synthesize 6 Persian audition clips in native Apple Silicon MLX
     print("\n=== 3. Synthesizing 6 Persian audition clips in MLX ===", flush=True)
+    g2p = None
+    if args.text_mode == "phoneme":
+        from nimruz_tts.g2p_negara import NegaraG2P
+
+        g2p = NegaraG2P(checkpoint_dir=args.negara_dir, device="cpu", num_beams=1)
+
     sys.path.insert(0, str(model_dir))
     from caramel import CaramelEngine  # noqa: E402
 
     eng = CaramelEngine(model_dir)
     for fname, tone, raw_text in AUDITION_PROMPTS:
-        norm_text = normalize_for_tts(raw_text)
+        norm_text = (
+            g2p.convert(raw_text, normalize=True, phonemize_latin=not args.no_phonemize_latin)
+            if g2p is not None
+            else normalize_for_tts(raw_text)
+        )
         out_wav = samples_dir / fname
         saved, dur, took = eng.generate(
             norm_text,

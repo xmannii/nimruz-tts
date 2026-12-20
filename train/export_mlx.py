@@ -60,11 +60,29 @@ def main() -> None:
     print(f"Averaging {len(specs)} trainable checkpoint(s)...", flush=True)
     merged_trainable = warp_average_checkpoints(specs)
 
+    # Auto-detect full_base_lm / lora_feat_encoder directly from checkpoint keys
+    has_base_lora = any(k.startswith("base_lm.") and ".lora_A" in k for k in merged_trainable)
+    has_base_full = any(k.startswith("base_lm.layers.") and ".weight" in k and ".lora_" not in k for k in merged_trainable)
+    full_base_lm = has_base_full and not has_base_lora
+    lora_feat_encoder = any(k.startswith("feat_encoder.") and ".lora_A" in k for k in merged_trainable)
+
     model = CaramelTorchModel.from_pretrained(args.weights_dir, device="cpu", dtype=torch.bfloat16)
-    apply_caramel_hybrid_lora(model, r=args.lora_r, alpha=args.lora_alpha, dropout=0.0, trainable_dtype=torch.bfloat16)
+    apply_caramel_hybrid_lora(
+        model,
+        r=args.lora_r,
+        alpha=args.lora_alpha,
+        dropout=0.0,
+        trainable_dtype=torch.bfloat16,
+        full_base_lm=full_base_lm,
+        lora_feat_encoder=lora_feat_encoder,
+    )
     n_loaded = load_trainable_state_dict(model, merged_trainable)
     n_merged = merge_caramel_lora(model)
-    print(f"Loaded {n_loaded} trainable tensors and merged {n_merged} LoRA layers.", flush=True)
+    print(
+        f"Loaded {n_loaded} trainable tensors (full_base_lm={full_base_lm}, lora_feat_encoder={lora_feat_encoder}) "
+        f"and merged {n_merged} LoRA layers.",
+        flush=True,
+    )
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     out_model = args.out_dir / "model.safetensors"

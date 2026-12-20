@@ -12,16 +12,17 @@
 - **Zero Modal credits:** Do NOT schedule Modal jobs. Use **Kaggle `2× T4`** (30 hrs/week free, 12h sessions) or Vast.ai RTX 4090/A100 if user elects later.
 - **Keep local Mac disk lean:** User is on **Apple M4, 16 GB RAM**. Keep weights (~2.6 GB) and `.venv` (~1.0 GB) local; NEVER download raw multi-GB audio datasets to the Mac. All latent shards live in Hugging Face Hub (`xmanii/nimruz-caramel2-latents`, ~11.5 MB/hr).
 - **Commercial License Firewall (STRICT — Closed-Source API Target):**
-  - Base weights (`naklecha/caramel-2`, `openbmb/VoxCPM2`): **Apache-2.0** (closed-source commercial API allowed; retain `LICENSE` and `NOTICE` crediting Cloudy + OpenBMB).
+  - Base weights & frontend (`naklecha/caramel-2`, `openbmb/VoxCPM2`, `Reza2kn/negara-g2p-clean-v7.1`): **Apache-2.0** (closed-source commercial API allowed; retain `LICENSE` and `NOTICE` crediting Cloudy + OpenBMB + Negara).
   - **ALLOWED datasets only:** `MahtaFetrat/Mana-TTS` (CC0-1.0, parts 1–69 only; 70–77 held out), `sananazari/Neyshekar` (CC0-1.0), `sarulab-speech/commonvoice22_sidon` (CC0-1.0), `sarulab-speech/yodas2_sidon` (CC-BY-3.0), `xmanii/Nava-Persian-ASR-v1` `youtube-agreement` (verify zero CC-BY-SA before final commercial release), Caramel-2 English self-replay (Apache-2.0).
   - **STRICTLY FORBIDDEN datasets:** `MohammadJRanjbar/ParsVoice` (CC BY-NC), `ShEMO` (academic), `filimo`, `yt_persets`, `Thomcles/Persian-Farsi-Speech` (unclear provenance), `Kamtera/ParsiGoo` (contains synthetic Edge/Ariana TTS).
-- **Privacy:** Trained checkpoints and latent datasets MUST stay **private** on Hugging Face (`xmanii/nimruz-caramel2-latents`, `xmanii/nimruz-caramel2-fa-ckpts`, `xmanii/pashmak-sanity-pilot`).
+- **Privacy:** Trained checkpoints and latent datasets MUST stay **private** on Hugging Face (`xmanii/nimruz-caramel2-latents`, `xmanii/nimruz-caramel2-fa-ckpts`, `xmanii/pashmak-v2-negara-ckpts`, `xmanii/pashmak-sanity-pilot`).
 
 ## Accounts & Repos
 - **GitHub (`gh` authenticated as `xmannii`):** `https://github.com/xmannii/nimruz-tts`
 - **Hugging Face (`hf` authenticated as `xmanii`, org `Nimruz`):**
   - Latent shards (private dataset): `xmanii/nimruz-caramel2-latents`
-  - Main checkpoints (private model): `xmanii/nimruz-caramel2-fa-ckpts`
+  - Run 3A checkpoints (private model): `xmanii/nimruz-caramel2-fa-ckpts`
+  - Pashmak-2 Negara checkpoints (planned private model): `xmanii/pashmak-v2-negara-ckpts`
   - Quick 500-step sanity pilot (private model): `xmanii/pashmak-sanity-pilot`
   - Existing ASR dataset (private): `xmanii/Nava-Persian-ASR-v1`
 
@@ -34,3 +35,7 @@
 - **Stop-head index:** `stop_labels=1` strictly on the **final target audio patch** (matches `caramel.py` yielding `pred` then breaking if `stop == 1`).
 - **Kaggle notebook re-runs:** Always `%cd /kaggle/working` before `!rm -rf /kaggle/working/nimruz-tts`.
 - **Caramel-2 output path:** Always pass `.resolve()` absolute paths to `CaramelEngine.generate(..., output=...)` (relative paths redirect into `OUT_DIR`).
+- **Mixed-dtype safety (`--full-base-lm` + BF16):** Keep per-submodule weight dtype casts (`enc_dtype`, `lm_dtype`, `res_dtype`, `dit_dtype`) in `nimruz_tts/model_torch.py` so FP32 `base_lm` master weights and BF16 acoustic modules never mismatch.
+- **Negara G2P digit normalization:** Always run `normalize_for_tts` (`normalize=True`) before Negara v7.1 (`data/phonemize_manifests.py`, `nimruz_tts/g2p_negara.py`) so stray digits never hit raw ByT5.
+- **Tokenizer / Transformers pin:** Keep `tokenizers==0.22.2` + `transformers==4.57.6` + `scipy>=1.16.0` in `.venv` (which uses `uv`, not `.venv/bin/pip`) and remote launchers.
+- **Drop-in baked voice slots:** `caramel.py` restricts `VOICES = ("caramel-2-female", "caramel-2-male")` — overwrite one of those slots when baking custom voices for drop-in `CaramelEngine` playback.

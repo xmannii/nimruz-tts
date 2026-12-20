@@ -96,17 +96,33 @@ def apply_caramel_hybrid_lora(
     alpha: float = 64.0,
     dropout: float = 0.0,
     trainable_dtype: torch.dtype | None = None,
+    full_base_lm: bool = False,
+    lora_feat_encoder: bool = False,
 ) -> Dict[str, int]:
-    """Freeze base weights, attach LoRA to all 210 LM/DiT linear layers, unfreeze key heads/embeddings.
+    """Freeze base weights, attach LoRA (or full-FT base_lm), and unfreeze key heads/embeddings.
 
-    Set `trainable_dtype=torch.float32` when training with FP16 GradScaler (e.g. Kaggle T4).
+    Set `trainable_dtype=torch.float32` when training with FP16 GradScaler (e.g. Kaggle T4)
+    or for FP32 master weights under BF16 autocast (e.g. RTX 4090).
     """
     for p in model.parameters():
         p.requires_grad_(False)
 
-    n_base = _inject_lora(model.base_lm, TARGET_LINEAR_NAMES, r=r, alpha=alpha, dropout=dropout, trainable_dtype=trainable_dtype)
+    if full_base_lm:
+        n_base = 0
+        if trainable_dtype is not None:
+            model.base_lm.to(dtype=trainable_dtype)
+        for p in model.base_lm.parameters():
+            p.requires_grad_(True)
+    else:
+        n_base = _inject_lora(model.base_lm, TARGET_LINEAR_NAMES, r=r, alpha=alpha, dropout=dropout, trainable_dtype=trainable_dtype)
+
     n_res = _inject_lora(model.residual_lm, TARGET_LINEAR_NAMES, r=r, alpha=alpha, dropout=dropout, trainable_dtype=trainable_dtype)
     n_dit = _inject_lora(model.estimator.decoder, TARGET_LINEAR_NAMES, r=r, alpha=alpha, dropout=dropout, trainable_dtype=trainable_dtype)
+    n_enc = (
+        _inject_lora(model.feat_encoder, TARGET_LINEAR_NAMES, r=r, alpha=alpha, dropout=dropout, trainable_dtype=trainable_dtype)
+        if lora_feat_encoder
+        else 0
+    )
 
     unfrozen_modules = (
         model.base_lm.embed_tokens,
@@ -127,10 +143,12 @@ def apply_caramel_hybrid_lora(
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     total = sum(p.numel() for p in model.parameters())
     return {
+        "full_base_lm": int(full_base_lm),
         "lora_layers_base_lm": n_base,
         "lora_layers_residual_lm": n_res,
         "lora_layers_dit": n_dit,
-        "lora_layers_total": n_base + n_res + n_dit,
+        "lora_layers_feat_encoder": n_enc,
+        "lora_layers_total": n_base + n_res + n_dit + n_enc,
         "trainable_params": trainable,
         "total_params": total,
     }

@@ -479,31 +479,35 @@ class CaramelTorchModel(nn.Module):
         - loss_mask == 1 on target audio patch slots (excluding any ref-audio prefix).
         - stop_labels == 1 on the final target audio patch, 0 elsewhere.
         """
-        base_dtype = self.base_lm.norm.weight.dtype
-        B, T, P, D = audio_feats.shape
-        text_mask_f = text_mask.to(base_dtype).unsqueeze(-1)
-        audio_mask_f = audio_mask.to(base_dtype).unsqueeze(-1)
-        audio_feats_b = audio_feats.to(base_dtype)
+        lm_dtype = self.base_lm.norm.weight.dtype
+        enc_dtype = self.feat_encoder.in_proj.weight.dtype
+        res_dtype = self.residual_lm.norm.weight.dtype
+        dit_dtype = self.estimator.in_proj.weight.dtype
 
-        feat_enc = self.feat_encoder(audio_feats_b)
-        feat_embed = self.enc_to_lm_proj(feat_enc.to(self.enc_to_lm_proj.weight.dtype)).to(base_dtype)
-        text_embed = self.base_lm.embed_tokens(text_tokens).to(base_dtype)
-        combined = text_mask_f * text_embed + audio_mask_f * feat_embed
+        text_mask_lm = text_mask.to(lm_dtype).unsqueeze(-1)
+        audio_mask_lm = audio_mask.to(lm_dtype).unsqueeze(-1)
+        audio_feats_enc = audio_feats.to(enc_dtype)
+
+        feat_enc = self.feat_encoder(audio_feats_enc)
+        feat_embed = self.enc_to_lm_proj(feat_enc.to(self.enc_to_lm_proj.weight.dtype)).to(lm_dtype)
+        text_embed = self.base_lm.embed_tokens(text_tokens).to(lm_dtype)
+        combined = text_mask_lm * text_embed + audio_mask_lm * feat_embed
 
         enc_out, _ = self.base_lm(combined, causal=True)
-        enc_q = self.fsq_layer(enc_out.to(self.fsq_layer.in_proj.weight.dtype)).to(base_dtype)
-        enc_out = enc_q * audio_mask_f + enc_out * text_mask_f
+        enc_q = self.fsq_layer(enc_out.to(self.fsq_layer.in_proj.weight.dtype)).to(lm_dtype)
+        enc_out = enc_q * audio_mask_lm + enc_out * text_mask_lm
         lm_hidden = torch.cat([torch.zeros_like(enc_out[:, :1, :]), enc_out[:, :-1, :]], dim=1)
 
-        res_cat = torch.cat([enc_out, audio_mask_f * feat_embed], dim=-1)
-        res_in = self.fusion_concat_proj(res_cat.to(self.fusion_concat_proj.weight.dtype)).to(base_dtype)
+        res_cat = torch.cat([enc_out, audio_mask_lm * feat_embed], dim=-1)
+        res_in = self.fusion_concat_proj(res_cat.to(self.fusion_concat_proj.weight.dtype)).to(res_dtype)
         res_out, _ = self.residual_lm(res_in, causal=True)
         res_hidden = torch.cat([torch.zeros_like(res_out[:, :1, :]), res_out[:, :-1, :]], dim=1)
 
         # Previous-patch acoustic condition (zero for first patch after text)
-        feat_cond = torch.cat([torch.zeros_like(audio_feats_b[:, :1, :, :]), audio_feats_b[:, :-1, :, :]], dim=1)
+        audio_feats_dit = audio_feats.to(dit_dtype)
+        feat_cond = torch.cat([torch.zeros_like(audio_feats_dit[:, :1, :, :]), audio_feats_dit[:, :-1, :, :]], dim=1)
         # Zero out cond when previous slot was not an audio patch
-        prev_audio = torch.cat([torch.zeros_like(audio_mask[:, :1]), audio_mask[:, :-1]], dim=1).to(base_dtype)
+        prev_audio = torch.cat([torch.zeros_like(audio_mask[:, :1]), audio_mask[:, :-1]], dim=1).to(dit_dtype)
         feat_cond = feat_cond * prev_audio[:, :, None, None]
 
         # Select only active loss positions to avoid wasted LocDiT compute on text/padding slots
@@ -511,21 +515,21 @@ class CaramelTorchModel(nn.Module):
         if active.any():
             lm_a = lm_hidden[active]  # (N, H)
             res_a = res_hidden[active]  # (N, H)
-            x1 = audio_feats_b[active]  # (N, P, D)
+            x1 = audio_feats_dit[active]  # (N, P, D)
             cond_a = feat_cond[active]  # (N, P, D)
 
-            lm_dit = self.lm_to_dit_proj(lm_a.to(self.lm_to_dit_proj.weight.dtype)).to(base_dtype)
-            res_dit = self.res_to_dit_proj(res_a.to(self.res_to_dit_proj.weight.dtype)).to(base_dtype)
+            lm_dit = self.lm_to_dit_proj(lm_a.to(self.lm_to_dit_proj.weight.dtype)).to(dit_dtype)
+            res_dit = self.res_to_dit_proj(res_a.to(self.res_to_dit_proj.weight.dtype)).to(dit_dtype)
             mu = torch.stack([lm_dit, res_dit], dim=1)  # (N, 2, H_dit)
             if cfg_drop_rate > 0.0 and self.training:
-                keep = (torch.rand(mu.shape[0], device=mu.device) > cfg_drop_rate).to(base_dtype)
+                keep = (torch.rand(mu.shape[0], device=mu.device) > cfg_drop_rate).to(dit_dtype)
                 mu = mu * keep[:, None, None]
 
             # Log-normal timestep sampling (mu=-0.4, sigma=1.0) matching VoxCPM2 UnifiedCFM
             s_t = torch.randn(x1.shape[0], device=x1.device, dtype=torch.float32) * 1.0 - 0.4
             t = torch.sigmoid(s_t)
             z = torch.randn_like(x1)
-            t_v = t.to(base_dtype)[:, None, None]
+            t_v = t.to(dit_dtype)[:, None, None]
             y = (1.0 - t_v) * x1 + t_v * z
             v_tgt = z - x1
 

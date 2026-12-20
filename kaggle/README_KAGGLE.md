@@ -2,57 +2,29 @@
 
 This guide runs **Phase 1 (Data + Latents)** and **Phase 2/3 (2× T4 DDP Training)** for **\$0** on Kaggle (30 hrs/week free, 12-hour unattended "Save & Run All" sessions), with automatic checkpoint backup/resume on Hugging Face Hub.
 
-## Prerequisites
-1. Push this `nimruz-tts` repo to GitHub (or upload as a Kaggle Dataset).
-2. Add your Hugging Face write token as a Kaggle Secret named `HF_TOKEN`.
-3. Enable **Internet ON** and select Accelerator **`GPU T4 x2`** in your Kaggle Notebook.
+## Notebook 1 — expand the existing dataset
 
----
+Import [01_extract_persian_latents.ipynb](01_extract_persian_latents.ipynb) into a private Kaggle notebook. Enable Internet, one GPU and the write-enabled `HF_TOKEN` secret. Run all once. The extraction code is included. Rebuild the notebook with `python3 scripts/build_extraction_notebook.py` after changing the extractor, normalizer or encoder.
 
-## Notebook 1: Phase 1 — Stream-Extract Clean Persian Latent Shards (~1.2 GB total)
+Neyshekar resumes first. YODAS2 uses timed Persian utterances. Common Voice requires [access](https://huggingface.co/datasets/sarulab-speech/commonvoice22_sidon). Only training splits are used. Each source can reach 250 hours total if enough audio passes filtering. Only run one writer. Each private Hub commit includes the shard, manifest and progress. Re-running can scan the last input file again and skip saved IDs.
 
-```python
-import os
-from kaggle_secrets import UserSecretsClient
-os.environ["HF_TOKEN"] = UserSecretsClient().get_secret("HF_TOKEN")
+Keep the final revision from the summary. Review new samples for alignment and duplicates before changing training quotas and the training revision. The existing training recipe still selects the original four sources.
 
-# 1. Install deps + clone repo
-!pip -q install huggingface_hub safetensors tokenizers==0.22.2 soundfile scipy pyarrow bitsandbytes
-!git clone https://github.com/xmannii/nimruz-tts.git /kaggle/working/nimruz-tts
-%cd /kaggle/working/nimruz-tts
+## Notebook 2 — Pashmak-2 R4 on two T4s
 
-# 2. Download ONLY VoxCPM2 AudioVAE encoder (377 MB)
-!hf download openbmb/VoxCPM2 audiovae.pth --local-dir /tmp/voxcpm2-vae
+Import [Notebook 2](02_train_caramel2_fa.ipynb) into a private Kaggle notebook. Select T4 ×2, turn on Internet, enable the write-enabled HF_TOKEN secret and run all. The notebook embeds the project sources. Rebuild with `python3 scripts/build_training_notebook.py` after edits.
 
-# 3. Stream clean commercial Persian corpora -> compact float16 latent shards (~11.5 MB/hr)
-#    and push shards straight to your private HF dataset repo!
-!python -m data.extract_latents \
-    --audiovae /tmp/voxcpm2-vae/audiovae.pth \
-    --out-dir /tmp/latents_fa \
-    --sources mana neyshekar cv22_sidon yodas2_sidon \
-    --max-hours-per-source 45 \
-    --device cuda \
-    --push-to-hub xmanii/nimruz-caramel2-latents
-```
+Use **Save Version → Save & Run All**. Launch only one training job. The first launch pins the latest private dataset commit and both model revisions in `xmanii/pashmak-2-r4-overnight/snapshot.json`. It validates Mana, Neyshekar, Nava and 800 English replay clips. Sidon data stays outside this run. Two R4 workers generate labels, excluding up to 1% suspect labels per worker. Later runs reuse the private cache.
 
-## Full training on two T4s
+The 11 h 15 min budget includes setup and phonemization. The 20,000-update ceiling is a safety limit. Each pass shuffles eligible Persian targets without replacement and inserts English replay in one random slot per 20 examples. Hold out 32 distinct transcripts per Persian source, removing matches from training targets and speaker references. Effective batch size is 16.
 
-Import [Notebook 2](02_train_caramel2_fa.ipynb) into Kaggle. Set Internet on, enable the HF_TOKEN secret and select **GPU T4 x2**. Use **Save & Run All**. The notebook clones GitHub and downloads the pinned private dataset revision, including all 800 replay clips. No separate extraction or local patch is needed.
-
-A fresh run should log 58,120 clips, 72,000 scheduled examples and 51,556 clips eligible for same-speaker pairing. The other 6,564 clips remain in the training set. They include 6,556 Nava clips with recording identifiers and eight Neyshekar clips without a second recording from that speaker.
-
-| Source | Clips | Scheduled examples | Share |
-|---|---:|---:|---:|
-| Mana | 18,432 | 28,800 | 40% |
-| Neyshekar | 32,332 | 32,400 | 45% |
-| Nava YouTube | 6,556 | 7,200 | 10% |
-| English replay | 800 | 3,600 | 5% |
-
-These are primary clip counts over 4,500 steps at effective batch size 16. Extra reference and pause audio changes the duration mix. Keep the dataset revision, seed, effective batch size and total step count fixed across sessions. The notebook picks the latest complete weights and JSON pair, then skips consumed schedule rows. Optimizer, scaler and augmentation RNG state restart.
+The first 20 updates are checked in place. Watch for `[health] PASS`, then the first private upload at step 100. Subsequent saves occur every 500 updates and at timeout. The trainer evaluates the same 96 clips with fixed diffusion noise and logs the lowest validation loss in each checkpoint JSON. Compare that step with the latest by listening. The metric is a proxy. Reruns restore weights and schedule position. Optimizer, scaler and augmentation RNG state restart.
 
 [Notebook 3](03_quick_sanity_test.ipynb) is a separate pilot. It uses the current Hub snapshot and saves to a different checkpoint repo.
 
-### Exporting & Listening Locally on Your M4 Mac
+For Pashmak-2, download the matching JSON and safetensors from the new private model repo and use `scripts/audition_pashmak.py --text-mode phoneme` with the matching R4 sources.
+
+### Legacy Pashmak-1 export on the M4
 ```bash
 # 1. Download 1 checkpoint (pilot) or 3 checkpoints (WARP average)
 .venv/bin/hf download xmanii/nimruz-caramel2-fa-ckpts checkpoints/ckpt_step_001000.safetensors --local-dir outputs/ckpts

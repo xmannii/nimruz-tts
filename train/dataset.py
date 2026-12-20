@@ -126,6 +126,50 @@ def speaker_key(row: dict) -> Optional[Tuple[str, str]]:
     return source, speaker
 
 
+def coverage_schedule(items, total, seed):
+    """Shuffle every Persian clip once per pass. Interleave one replay per 20 draws."""
+    rng = random.Random(seed)
+    fa, en = [], []
+    for idx, row in enumerate(items):
+        (en if row["source"] == "caramel2_replay" else fa).append(idx)
+    if not fa or not en:
+        raise ValueError("Coverage sampler needs both Persian and English clips")
+
+    def cycle(pool):
+        while True:
+            rng.shuffle(pool)
+            yield from pool
+
+    primary, replay = cycle(fa), cycle(en)
+    schedule = []
+    # Each block has a random replay slot so both DDP ranks see English.
+    for _ in range(0, total, 20):
+        slot = rng.randrange(20)
+        schedule.extend(next(replay if j == slot else primary) for j in range(20))
+    return schedule[:total]
+
+
+def validation_indices(items, count, seed):
+    """Choose the same validation clips on both ranks, excluding duplicate transcripts."""
+    rng = random.Random(seed)
+    selected, texts = [], set()
+    for src in ("mana", "neyshekar", "nava_yt"):
+        pool = [i for i, r in enumerate(items) if r["source"] == src]
+        rng.shuffle(pool)
+        added = 0
+        for idx in pool:
+            text = items[idx]["text"].strip()
+            if text not in texts:
+                selected.append(idx)
+                texts.add(text)
+                added += 1
+                if added == count:
+                    break
+        if added != count:
+            raise ValueError(f"Insufficient distinct validation examples for {src}")
+    return selected, texts
+
+
 class CaramelLatentDataset(Dataset):
     """In-memory or shard-cached latent dataset (~1.15 GB RAM for 100h of audio)."""
 
@@ -143,14 +187,46 @@ class CaramelLatentDataset(Dataset):
         schedule_seed: int = 42,
         skip_rows: int = 0,
         require_full_mix: bool = False,
+        text_mode: str = "persian",
+        phoneme_map_path: Optional[str | Path] = None,
+        validation_per_source: int = 0,
+        coverage: bool = False,
     ):
+        if text_mode not in ("persian", "phoneme"):
+            raise ValueError(f"Unsupported text_mode={text_mode!r}; expected 'persian' or 'phoneme'.")
         self.data_dir = Path(data_dir)
         self.tokenizer = CaramelTextTokenizer(tokenizer_path)
         self.ref_audio_prob = ref_audio_prob
         self.pause_splice_prob = pause_splice_prob
         self.max_ref_patches = max_ref_patches
         self.max_total_len = max_total_len
+        self.text_mode = text_mode
         self.rng = random.Random(seed)
+        self.phoneme_map: Dict[str, str] = {}
+        hashes = {}
+        excluded = set()
+        if self.text_mode == "phoneme":
+            pm_path = Path(phoneme_map_path) if phoneme_map_path is not None else (self.data_dir / "phonemes_negara_v71_r4.jsonl")
+            if not pm_path.exists():
+                raise FileNotFoundError(
+                    f"text_mode='phoneme' requires phoneme sidecar JSONL at {pm_path}. "
+                    "Generate it with `python -m data.phonemize_manifests --data-dir <dir>`."
+                )
+            with pm_path.open(encoding="utf-8") as f:
+                for line in f:
+                    if line.strip():
+                        rec = json.loads(line)
+                        if rec["id"] in excluded or rec["id"] in self.phoneme_map:
+                            raise ValueError(f"Duplicate phoneme label: {rec['id']}")
+                        if rec.get("exclude"):
+                            excluded.add(rec["id"])
+                            hashes[rec["id"]] = rec["text_hash"]
+                            continue
+                        if not rec["text_phoneme"].strip():
+                            raise ValueError(f"Duplicate or empty phoneme label: {rec['id']}")
+                        self.phoneme_map[rec["id"]] = rec["text_phoneme"]
+                        if "text_hash" in rec:
+                            hashes[rec["id"]] = rec["text_hash"]
 
         sil_path = self.data_dir / "silence_patch.pt"
         if sil_path.exists():
@@ -168,6 +244,11 @@ class CaramelLatentDataset(Dataset):
         for sf_path in shard_files:
             rows = torch.load(sf_path, map_location="cpu", weights_only=False)
             for row in rows:
+                if excluded and row["id"] in excluded:
+                    from data.phonemize_manifests import fingerprint
+                    if row.get("lang") == "en" or hashes[row["id"]] != fingerprint(row["text"].strip()):
+                        raise ValueError(f"Invalid exclusion for {row['id']}")
+                    continue
                 idx = len(self.items)
                 self.items.append(row)
                 key = speaker_key(row)
@@ -175,13 +256,41 @@ class CaramelLatentDataset(Dataset):
                     self.by_speaker[key].append(idx)
 
         counts = Counter(row["source"] for row in self.items)
+        if self.text_mode == "phoneme":
+            fa_items = [r for r in self.items if r.get("source") != "caramel2_replay" and r.get("lang", "fa") != "en"]
+            if fa_items:
+                covered = sum(1 for r in fa_items if r["id"] in self.phoneme_map)
+                from data.phonemize_manifests import fingerprint
+                for row in fa_items:
+                    if row["id"] in hashes and hashes[row["id"]] != fingerprint(row["text"].strip()):
+                        raise ValueError(f"Stale phoneme label for {row['id']}")
+                if covered != len(fa_items):
+                    raise ValueError(
+                        f"Incomplete phoneme sidecar coverage: {covered}/{len(fa_items)} ({covered / len(fa_items):.1%}) Persian clips matched."
+                    )
+        self.validation_samples = []
+        if validation_per_source:
+            selected, held_text = validation_indices(self.items, validation_per_source, schedule_seed)
+            self.index_map = selected
+            self.ref_audio_prob = self.pause_splice_prob = 0.0
+            self.validation_samples = [self[i] for i in range(len(selected))]
+            self.ref_audio_prob, self.pause_splice_prob = ref_audio_prob, pause_splice_prob
+            self.items = [r for r in self.items if r["text"].strip() not in held_text]
+            self.by_speaker.clear()
+            for idx, row in enumerate(self.items):
+                key = speaker_key(row)
+                if key is not None:
+                    self.by_speaker[key].append(idx)
+            counts = Counter(r["source"] for r in self.items)
+
         self.full_mix = source_weights is None and counts.keys() == PASHMAK_MIX.keys()
         if require_full_mix and (not self.full_mix or counts["caramel2_replay"] < 800):
             raise ValueError(f"Incomplete or unexpected full training dataset: {dict(counts)}")
         if self.full_mix:
             # Each rank gets the same plan. Only augmentation uses the rank-specific seed.
             size = schedule_size if schedule_size is not None else len(self.items)
-            self.index_map = mixed_indices(self.items, size, schedule_seed)[skip_rows:]
+            schedule = coverage_schedule if coverage else mixed_indices
+            self.index_map = schedule(self.items, size, schedule_seed)[skip_rows:]
             return
 
         # Small pilots and local smoke tests can run on a subset of sources.
@@ -208,12 +317,21 @@ class CaramelLatentDataset(Dataset):
                 return cand
         return self.rng.choice([i for i in pool if i != idx and i != spliced_idx])
 
+    def _resolve_text(self, item: dict) -> str:
+        if self.text_mode == "phoneme":
+            if item.get("source") != "caramel2_replay" and item.get("lang", "fa") != "en":
+                ph = self.phoneme_map.get(item["id"])
+                if ph:
+                    return ph
+            return item["text"]
+        return _mix_harakat(item["text"], item.get("text_harakat", ""), self.rng)
+
     def __getitem__(self, pos: int) -> Dict[str, torch.Tensor]:
         idx = self.index_map[pos]
         item = self.items[idx]
         spliced_idx = None
         style = item.get("style", "normal")
-        text = _mix_harakat(item["text"], item.get("text_harakat", ""), self.rng)
+        text = self._resolve_text(item)
         latents = item["latents"]  # (T_p, 4, 64) float16
 
         # Optional same-speaker <p:200/500/900> pause splicing in latent space
@@ -224,7 +342,7 @@ class CaramelLatentDataset(Dataset):
                 if other.get("lang", "fa") == item.get("lang", "fa"):
                     tag = self.rng.choice(tuple(PAUSE_PATCH_COUNTS.keys()))
                     n_sil = PAUSE_PATCH_COUNTS[tag]
-                    other_text = _mix_harakat(other["text"], other.get("text_harakat", ""), self.rng)
+                    other_text = self._resolve_text(other)
                     if latents.shape[0] + n_sil + other["latents"].shape[0] <= 140:
                         text = f"{text} {tag} {other_text}"
                         sil = self.silence_patch.repeat(n_sil, 1, 1)

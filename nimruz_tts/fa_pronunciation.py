@@ -1,0 +1,165 @@
+"""Conservative Iranian Persian readings in Negara's ASCII alphabet."""
+import re
+
+# Only include stems whose written endings distinguish colloquial and formal forms.
+# Each row lists the first, second and third persons, singular then plural.
+_FORMS = {
+    "خوام خوای خواد خوایم خواین خوان": "xAm xAy xAd xAym xAyn xAn",
+    "تونم تونی تونه تونیم تونین تونن": "tunam tuni tune tunim tunin tunan",
+    "دونم دونی دونه دونیم دونین دونن": "dunam duni dune dunim dunin dunan",
+    "رم ری ره ریم رین رن": "ram ri re rim rin ran",
+    "شم شی شه شیم شین شن": "Sam Si Se Sim Sin San",
+    "گم گی گه گیم گین گن": "gam gi ge gim gin gan",
+    "دم دی ده دیم دین دن": "dam di de dim din dan",
+    "کنم کنی کنه کنیم کنین کنن": "konam koni kone konim konin konan",
+    "زنم زنی زنه زنیم زنین زنن": "zanam zani zane zanim zanin zanan",
+    "ام ای اد ایم این ان": "yAm yAy yAd yAym yAyn yAn",
+}
+VERBS = {}
+for written, spoken in _FORMS.items():
+    for suffix, sound in zip(written.split(), spoken.split(), strict=True):
+        for prefix, ph in (("می", "mi"), ("نمی", "nemi")):
+            VERBS[prefix + "‌" + suffix] = ph + sound
+            # Avoid ambiguous bare spellings such as میان and میری.
+            if suffix not in {"ان", "این", "دین", "ام", "ای", "اد", "ده", "ری", "رم", "کنم", "کنن", "شن"}:
+                VERBS[prefix + suffix] = ph + sound
+
+VERBS.update({"میام": "miyAm", "میای": "miyAy", "نمیام": "nemiyAm", "نمیای": "nemiyAy",
+              "میاد": "miyAd", "نمیاد": "nemiyAd", "می‌آد": "miyAd", "نمی‌آد": "nemiyAd"})
+SPACED_VERB = re.compile(r"(?<![\w‌])(ن?می) +([آ-ی]+)(?![\w‌])")
+
+
+def join_verbs(text: str) -> str:
+    def replace(m):
+        word = "‌".join(m.groups())
+        return word if word in VERBS else m[0]
+    return SPACED_VERB.sub(replace, text)
+
+
+# Unambiguous explicit vowel marks take precedence over contextual guesses.
+VOCALIZED = {
+    "گُل": "gol", "گِل": "gel", "کِرم": "kerm", "کَرَم": "karam",
+    "کَرم": "karam", "کَرِه": "kare", "کُرِه": "kore", "کُره": "kore",
+    "مَرد": "mard", "مُرد": "mord", "عَلَم": "alam", "عِلم": "elm",
+    "سِفر": "sefr", "صِفر": "sefr", "سَفَر": "safar", "کِتاب": "ketAb",
+    "بُرد": "bord", "بَرد": "bard", "شِکَر": "Sekar", "شُکر": "Sokr",
+}
+# Exact repairs only. Do not globally remove final e (often an Ezafe).
+REPAIRS = {
+    ("آقای", "AghAye"): "AqAye", ("شورای", "SorAye"): "SurAye",
+    ("جامعه", "jAmeyeeye"): "jAmeeye", ("منافع", "manAfeyeye"): "manAfee",
+    ("برای", "barAyeye"): "barAye", ("به‌ویژه", "bevizhe"): "beviZe",
+    ("می‌شود", "mishavad"): "miSavad", ("نشه", "nashe"): "naSe",
+    ("بخوای", "bekhAy"): "bexAy", ("کنی", "kani"): "koni",
+    ("اونم", "ounam"): "unam", ("اونجاها", "ounjAhA"): "unjAhA",
+    ("اونچه", "ounCe"): "unCe", ("اونیه", "ouniye"): "uniye",
+    ("به", "bah"): "be", ("را", "ra"): "rA", ("دیگه", "digar"): "dige",
+    ("داره", "dAra"): "dAre", ("کردم", "kardamam"): "kardam",
+    ("شروع", "Soruyeye"): "Sorue", ("مدافع", "modAfeyeye"): "modAfee",
+    ("درس", "darsad"): "dars", ("دربارهٔ", "darbAreyeye"): "darbAreye",
+    ("مصدق", "masdaq"): "mosaddeq", ("مصدق", "mosaddaq"): "mosaddeq",
+    ("آقایی", "AghAyi"): "AqAyi", ("آشنایی", "AshenAi"): "ASenAyi",
+    ("کوشیده", "kushide"): "kuSide", ("پوشیده", "pushide"): "puSide",
+    ("ویژه", "vizhe"): "viZe", ("همونقدر", "hamunghadr"): "hamunqadr",
+    ("اونجا", "ounjA"): "unjA", ("اونا", "ounA"): "unA",
+    ("اومدم", "oumadam"): "umadam", ("اومدن", "oumadan"): "umadan",
+    ("اومده", "oumade"): "umade", ("اومدنی", "oumadani"): "umadani",
+    ("اونجایی", "ounjAyi"): "unjAyi", ("اون‌ها", "ounhA"): "unhA",
+    ("آشپزخونه", "ASpazxAne"): "ASpazxune", ("سوشی", "sushi"): "suSi",
+    ("چیکار", "Cikar"): "CikAr", ("توسعه", "toseyeeye"): "toseeye", ("گرمای", "garmAyeye"): "garmAye",
+    ("قراره", "qarAreye"): "qarAre", ("قدم", "qaddame"): "qadame",
+    ("بشه", "beshe"): "beSe", ("برام", "berAm"): "barAm",
+    ("امروز", "Amruz"): "emruz", ("خیلی", "xeili"): "xeyli",
+    ("اون", "oun"): "un", ("اومد", "oumad"): "umad",
+    ("می‌شویم", "mishavim"): "miSavim", ("می‌شه", "mishe"): "miSe",
+    ("خونه", "xAne"): "xune", ("خونه", "xAneye"): "xuneye",
+    ("درباره", "darbAreyeye"): "darbAreye",
+}
+
+
+def contextual(words, i, phone):
+    w = words[i]
+    after = words[i+1] if i + 1 < len(words) else ""
+    before = words[i-1] if i else ""
+    if w.endswith("ِ") and w[:-1] in VOCALIZED:
+        base = VOCALIZED[w[:-1]]
+        return base + ("ye" if base[-1] in "eAiu" else "e")
+    if w in VOCALIZED:
+        base = VOCALIZED[w]
+        if after and after not in {"را", "رو", "و", "به", "از", "در", "است", "بود"}:
+            if phone.endswith("e") and not base.endswith("e"):
+                return base + "e"
+        return base
+    if w == "بهت" and phone == "boht":
+        if after in {"نشون", "سود", "گفتم", "می‌گم", "میگم", "زنگ", "قول", "بگم", "کمک", "بدم", "بده", "دادم"}:
+            return "behet"
+    if w.endswith("‌ها") and phone.endswith("hAhA"):
+        return phone[:-2]
+    if w == "بیان" and before in {"می‌تونن", "میتونن", "باید", "نمی‌تونن"} and after not in {"کنن", "کنند", "کردن", "کنیم", "کنه"}:
+        return "biyAn"
+    if w == "صفر" and after == "ممیز":
+        return "sefr"
+    if w == "نه" and before in {"شماره", "عدد", "صفحه", "ساعت", "طبقه", "فصل"} and phone == "na":
+        return "noh"
+    if w == "نه" and after in {"درصد", "هزار", "میلیون", "میلیارد", "ممیز", "تومان", "ریال"}:
+        return "noh"
+    if w == "علم" and i >= 2 and words[i-2:i] == ["پرچم", "و"]:
+        return "alam"
+    if w == "کره" and after in {"زمین", "شمالی", "جنوبی", "مریخ", "ماه"}:
+        return "koreye"
+    if w == "کره" and after in {"بادام", "بادام‌زمینی", "حیوانی", "گیاهی", "محلی"}:
+        return "kareye"
+    if w == "گل" and words[i+1:i+3] == ["و", "لای"]:
+        return "gel"
+    if w == "گل" and after in {"رز", "لاله", "سرخ", "نرگس", "یاس"}:
+        return "gole"
+    if w == "مرد" and before in {"دیروز", "ناگهان", "دیشب"} and not after:
+        return "mord"
+    return VERBS.get(w, REPAIRS.get((w, phone), phone))
+
+
+def finish_clause(words, phones):
+    """Fix localized errors after splitting without requiring global alignment."""
+    tokens = phones.split()
+    if not words or not tokens:
+        return phones
+    # For clauses with contractions, use exact surface + phoneme evidence.
+    # Preserve the number of occurrences (including repeated interjections).
+    local = {
+        "کرمان": ("keremAn", "kermAn"),
+        "آقایی": ("AghAyi", "AqAyi"), "اومده": ("oumade", "umade"),
+        "می‌خوایم": ("mikhAyam", "mixAym"), "می‌خواهد": ("mikhAhad", "mixAhad"),
+    }
+    if "هفده" in words:
+        tokens = ["hefdah" if p in {"haftde", "haftdah"} else p for p in tokens]
+    for word, (bad, good) in local.items():
+        if word in words and tokens.count(bad) == words.count(word):
+            tokens = [good if p == bad else p for p in tokens]
+    if "خب" in words and tokens.count("xob") == words.count("خب") and len(tokens) > len(words):
+        for i in range(len(tokens)-1):
+            if tokens[i:i+2] == ["xob", "xab"] and "خواب" not in words:
+                tokens.pop(i+1)
+                break
+    # Only change a terminal verb when its generated form is a known variant.
+    if words[-1] in {"می‌خوایم", "میخوایم"} and tokens[-1] in {"mikhAyam", "mixAyim", "mixAyam"}:
+        tokens[-1] = "mixAym"
+    if words[-1] == "داره" and tokens[-1] == "dArah":
+        tokens[-1] = "dAre"
+    # Require evidence in both strings. "نه" can also mean "no".
+    if "نه" in words and "na" in tokens:
+        tens = {"بیست": "bist", "سی": "si", "چهل": "Cehel", "پنجاه": "panjAh",
+                "شصت": "Sast", "هفتاد": "haftAd", "هشتاد": "haStAd", "نود": "navad",
+                "صد": "sad", "هزار": "hezAr"}
+        for i in range(2, len(words)):
+            if words[i-1:i+1] == ["و", "نه"] and words[i-2] in tens:
+                for j in range(2, len(tokens)):
+                    if (tokens[j-2] == tens[words[i-2]] and tokens[j-1] in {"o", "va"}
+                            and tokens[j] == "na"):
+                        tokens[j] = "noh"
+                        break
+    if "جی دی پی" in " ".join(words):
+        for i in range(len(tokens)-1):
+            if tokens[i:i+2] == ["jiday", "pi"]:
+                tokens[i:i+2] = ["ji", "di", "pi"]
+                break
+    return " ".join(tokens)

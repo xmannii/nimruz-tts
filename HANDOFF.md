@@ -1,27 +1,61 @@
-# Pashmak-1 — Live handoff
+# Pashmak-2 R4 — live handoff
 
-Updated 2026-12-19 around 01:00 Tehran time, after the Dec 18–19 overnight pilot.
+## Completed overnight training · 20 December 2026, Tehran
 
-**The Colab pilot is complete. Next session starts with data quality and extraction resume, then a fresh full run on Kaggle.** No full-run checkpoint was on the Hub at the last check. No job was scheduled as part of this handoff.
+**Pashmak-2 R4 overnight training on Kaggle `2× T4` is COMPLETE (`10,444` steps in `10.877h` pure train time, `11h 15m` wall-clock cutoff, `~3.75 s/step` avg, `~2.19` epochs).** No active Kaggle jobs are running. All **22/22** complete checkpoint pairs (`100`, `500`, `1000`, …, `10000`, `10444`) are uploaded and verified on the [private overnight repo](https://huggingface.co/xmanii/pashmak-2-r4-overnight/tree/main) (`rev 83625a69e0ec42d8bc4525d0cb68871cc5b477a0`).
+
+- **Flagship checkpoint (User Winner):** **`ckpt_step_010444`** (`val = 0.873899`, `~2.19` epochs). User listened to `9,500` vs `10,444` at `11:43 Tehran` and chose **`10,444`** as the clear winner for its better tone and reading naturalness ("huge improvement and really good").
+- **Sealed 50-prompt `Nimruz/Nava` Persian ASR benchmark (`Pashmak-1 4,500` → `Pashmak-2 10,444`, Mana voice, `best_of=2`):**
+  - **WER:** `15.88% → 8.62%` all-50 (**`15.65% → 6.75%`** on 49 prompts excl. Nava's `pause_05` repetition loop on leading `اِ...`, audio verified clean).
+  - **CER:** `4.85% → 2.13%` (49-clean); **exact `0.0% WER` prompts jumped `9/50 → 23/50` (`46%`)**; **`CER ≤ 5%`: `35/50 → 44/50` (`88%`)**.
+  - **Formal news:** **`3.59% WER / 0.86% CER`** (4.3× lower WER than Pashmak-1); **Numbers & dates:** **`5.15% WER`** (2.5× lower); **Conversational:** **`8.68% WER`** (2.4× lower); **Ezafe/homographs:** **`8.14% WER / 1.96% CER`**.
+- **Best validation-loss checkpoint:** **`ckpt_step_009500`** (`best_validation_loss = 0.867397` at `~2.0` epochs; full curve: `0.947858` @ 100 → `0.908551` @ 500 → `0.897151` @ 1k → `0.885692` @ 2k → `0.872024` @ 5k → `0.868665` @ 8k → **`0.867397` @ 9.5k** → `0.870744` @ 10k → `0.873899` @ 10,444). Kept locally alongside `10,444` as the lowest-val reference.
+- **Local disk & checkpoints:** Backed-up `100/500/1000` `.safetensors` pruned locally (`-3.3 GB`) and stock Whisper removed (`-1.6 GB`); `outputs/ckpts_r4/checkpoints/` holds only `9,500` + `10,444` (`2.2 GB`) + all 22 JSONs. Workspace total `6.9 GB`.
+- **Inline-English collision fix SHIPPED & verified (`53/53 pytest`):** `nimruz_tts/g2p_negara.py` now includes `latin_to_negara_phonemes()` (`phonemize_latin=True` at inference in `audition_pashmak.py` & `eval_bench.py`, default `False` for training sidecars). Prompt 06 Mana snapped from *چراملو* → **`کارامل دو`** cleanly ([before/after WAV](outputs/pashmak2_10444_prompt06_before_after.wav)), and Mani `10,444` reel is saved ([mani_voice_pashmak2_10444.wav](outputs/mani_voice_pashmak2_10444.wav), [9,500 → 10,444](outputs/mani_voice_p2_9500_vs_10444.wav)).
+- **Audition reels ready on disk (all 48 kHz mono PCM24, `--text-mode phoneme`, `seed=42, steps=16, best_of=2`):**
+  - [Pashmak-1 4,500 → Pashmak-2 9,500](outputs/pashmak1_4500_vs_pashmak2_9500.wav) (`86.92s`)
+  - [Mani Voice: Pashmak-1 3,000 → Pashmak-2 9,500](outputs/mani_voice_p1_3000_vs_p2_9500.wav) (`97.64s`) & [Mani Voice 10,444 alone](outputs/mani_voice_pashmak2_10444.wav) (`49.44s`)
+  - [Pashmak-2 9,500 → 10,444](outputs/pashmak2_9500_vs_10444.wav) (`87.56s`)
+  - [Pashmak-2 1,000 → 9,500](outputs/pashmak2_1000_vs_9500.wav) (`85.80s`)
+  - [Step 9,500 Mana alone](outputs/pashmak2_r4_9500.wav) (`45.84s`) & [Step 10,444 Mana alone](outputs/pashmak2_r4_10444.wav) (`44.72s`)
+- **Frozen run provenance:** Data revision `07f4e46bca0e8bb753d1797cade52313d72c5d2e` (`107.272h`, `147` shards, `72,540` Persian + `800` English training clips, `96` held-out Persian val transcripts). `593.5M` trainable params (full 14-layer `base_lm` + 112 acoustic LoRAs, FP16 + FP32 trainables + 8-bit AdamW, `eff_bs=16`, `lr=6e-5 → 6e-6` over `max_steps=20,000`, `5%` replay, peak VRAM `9.74/9.73 GiB`).
+- **Next Milestone — Pashmak-2.5 Scaling Plan:**
+  1. **Nimruz G2P-v2:** Fine-tune 32 MB Negara v7.1 on spoken Iranian Tehran Persian + formal + FA-EN code-switching (eliminates ~60% of remaining WER: `ده→deh`, `حس→has`, `سرش→sereS`, `سنتی→sontiye`, `صدام→sadAm`, `دورِ→doreye`, `فوق‌العاده‌ست`).
+  2. **Clean Commercial Data (`107h → 250–350h+`):** Extract remaining `yodas2_sidon` (CC-BY-3.0), `cv22_sidon` (CC0-1.0), audited `nava_yt`, plus 10–20h calm studio narration; keep natural `150–300 ms` breaths & auto-tag `<speed:slow|normal|fast>`.
+  3. **Two-Stage Training from `ckpt_step_010444`:** Stage 2A broad scaling (+ `feat_encoder` LoRA for rock-steady first-word attacks & post-pause voice stability on unseen speakers), followed by Stage 2B **Studio Polish Cooldown** (`2–3k` steps `lr 1e-5 → 1e-6` on top 20–30h studio-cleanest high-HNR clips).
+  4. **Production Voice Bank & 8 GB RTX API:** Bake 6–10 close-mic studio Persian voices (steady energy, de-noised + LUFS normalized) and stand up the OpenAI-compatible FastAPI + 320 ms WebSocket streaming endpoint.
+- [Run log](RUN_LOG.md) has the full 22-step validation table, SHA-256 checksums, 50-prompt `Nimruz/Nava` WER/CER tables, and listening notes. [Guide](kaggle/README_KAGGLE.md) describes the self-contained build.
+
+## Historical context — completed Pashmak-1 baseline
+
+**Run 3A (`4,500/4,500` steps on Kaggle `2× T4`) is COMPLETE (`5.142h` total, ~`4.11 s/step`).** All 9 checkpoints (`500–4,500`, `444.7 MB` each) are verified on private Hub `xmanii/nimruz-caramel2-fa-ckpts` (`rev 5329116`) and cached locally in `outputs/ckpts_full/checkpoints/`.
+
+**Final Step 4,500 & 3-Way WARP (`3000:0.35 + 3500:0.25 + 4500:0.40`) auditions ready.** [Listen to 3,000 → 4,500](outputs/pashmak_full3000_vs_full4500.wav), [4,500 → WARP](outputs/pashmak_full4500_vs_warp.wav), [step 4,500 alone](outputs/pashmak_full4500.wav), or [WARP alone](outputs/pashmak_full_warp.wav). The earlier assistant preferred pure 4,500 for word completeness. **User verdict** — improved overall, but pronunciation is still poor. Keep 4,500 as the baseline. The user wants substantially more Persian data. See the [pronunciation spot check](RUN_LOG.md#post-run-pronunciation-review) before scaling Negara. The cause of the remaining errors is unconfirmed.
 
 ## What we learned
 
-- The listener heard recognizable Persian with a heavy accent and partial intelligibility at step 250. **Step 500 improved pacing and accent on almost every prompt. Pronunciation is still poor and overall quality is below the target.** Keep step 500 as the listening baseline. The six clips give us a reason to continue, without predicting when native pronunciation will emerge.
+- The listener heard recognizable Persian with a heavy accent and partial intelligibility at step 250. **Step 500 improved pacing and accent on almost every prompt. Pronunciation is still poor and overall quality is below the target.** Keep pilot 500 as a secondary reference. The six clips give us a reason to continue, without predicting when native pronunciation will emerge.
 - [Listen to the 89.5-second comparison](outputs/pashmak_250_vs_500.wav). Each prompt plays 250 then 500. Order is greeting, news, numbers/dates, hesitation, happy, FA–EN. [Run log](RUN_LOG.md) has metrics and reproduction details. No Persian WER/CER or full 50-prompt results yet.
-- The actual run used **one Colab T4**, FP16, effective batch reported as 8, 500 steps in 35 minutes. [Notebook 3](kaggle/03_quick_sanity_test.ipynb) describes a different two-GPU configuration. Do not rerun the pilot by default.
+- The pilot used **one Colab T4**, FP16, effective batch reported as 8, 500 steps in 35 minutes. [Notebook 3](kaggle/03_quick_sanity_test.ipynb) describes a different two-GPU configuration. Do not rerun the pilot by default.
 - Phase 0 passed local VAE, MLX/PyTorch parity, gradient, LoRA merge, voice baking and end-to-end smoke checks. All 10 unit tests passed during the overnight session. See [architecture](ARCHITECTURE.md) and [workspace rules](AGENTS.md).
 
-## Private Hub snapshot
+## Pashmak-1 archived Hub snapshot
 
-Checked 2026-12-19 around 00:57 Tehran. All three repos were private.
+[Private dataset](https://huggingface.co/datasets/xmanii/nimruz-caramel2-latents/tree/34a2f4d97c58f0456df86d0d441f073d45818845) verified around 11:50 Tehran. Notebook 2 pins revision `34a2f4d97c58f0456df86d0d441f073d45818845`. All 116 shard names and manifest indices reconciled, including the original replay filename. The repo also contains the silence patch and 20 Neyshekar reference WAVs.
 
-| Repo under `xmanii/` | Verified contents |
-|---|---|
-| `nimruz-caramel2-latents` | Revision `f6689d133b84a238f771fbea598a95225feadf0d`. Mana 18,432 clips, 24.51 h, 36 shards. English replay 200 clips, 0.25 h, 1 shard. Silence patch present. No other sources, progress files or remote reference WAVs. |
-| `pashmak-sanity-pilot` | Steps 250 and 500, each with safetensors and JSON. Both cached under `outputs/ckpts_pilot/checkpoints/`. |
-| `nimruz-caramel2-fa-ckpts` | Only `.gitattributes`. Keep full training separate from the pilot. |
+| Source | Unique clips | Hours | Shards | Full run draws | Share |
+|---|---:|---:|---:|---:|---:|
+| Mana | 18,432 | 24.505 | 36 | 28,800 | 40% |
+| Neyshekar | 32,332 | 45.001 | 64 | 32,400 | 45% |
+| Nava YouTube | 6,556 | 15.055 | 13 | 7,200 | 10% |
+| English replay | 800 | 0.802 | 3 | 3,600 | 5% |
+| **Total** | **58,120** | **85.364** | **116** | **72,000** | **100%** |
 
-Last latent update was 00:06 Tehran. Kaggle job status is unconfirmed. Check for an existing writer before restarting. Refresh the snapshot without pulling audio or weights.
+- 84.56 h of Persian passed the extraction filters. No repeat filtering or new extraction is planned for this run. CV22 and YODAS contributed no clips. See [RUN_LOG.md](RUN_LOG.md) for diagnostics and the limits of the transcript audit.
+- Same-speaker pairing is available for 51,556 clips. All 6,556 Nava clips and eight Neyshekar singletons remain target-only. The 60 Nava labels identify recordings. The number of individual Persian speakers is unknown.
+- Private pilot repo `xmanii/pashmak-sanity-pilot` contains 250 and 500 with JSON pairs. Full repo `xmanii/nimruz-caramel2-fa-ckpts` has all 9 verified checkpoint pairs (`500–4,500`); only the winning `ckpt_step_004500.{safetensors,json}` (`424 MB`) is kept cached locally under `outputs/ckpts_full/checkpoints/` (older checkpoints pruned locally to keep the Mac lean).
+
+The following check reads current Hub metadata and manifests. Compare the returned revision with the pinned one above before interpreting any changes.
 
 ```bash
 .venv/bin/python - <<'PY'
@@ -51,17 +85,16 @@ for model in ("xmanii/pashmak-sanity-pilot", "xmanii/nimruz-caramel2-fa-ckpts"):
 PY
 ```
 
-## Next session — Dec 19 daytime
+## Historical Run 3A settings — superseded for overnight training
 
-1. **Resume extraction on Kaggle.** Use the updated [Notebook 1](kaggle/01_extract_persian_latents.ipynb) with Internet and the private HF_TOKEN secret. Use current main with resume support (`5d38c41`) and tokenizer compatibility (`0d65e64`, notebook pin `tokenizers==0.22.2`). Verify the log recognizes 18,432 Mana IDs and the next shard is 00036 if the snapshot is unchanged. Without old progress files the extractor may revisit input files and skip known IDs. Check for duplicate IDs, missing shards, skipped sources and upload errors. Keep raw datasets off the Mac.
-2. **Filter and audit before training.** Keep Mana parts 1–69 only, hold out 70–77. Continue Mana → Neyshekar → YODAS2 Sidon → Nava youtube-agreement → CV22 Sidon, up to 45 h per source. Aim for 90+ clean Persian hours if available. Prioritize transcript alignment, natural speech, speaker identity and clean studio audio over hours. Sample each source and reject mismatches, music, overlapping speakers, noise, clipping, long silences and duplicates. Verify Nava provenance and exclude any CC-BY-SA or unclear rows before inclusion. Preserve required attribution and follow the AGENTS.md allowlist.
-3. **Make filtering effective.** The loader reads every `shard_*.pt` directly. Materialize accepted rows in a separate clean training directory or implement and test filtering in the loader. Manifest-only edits leave training unchanged. Preserve originals, record the source revision, accepted/rejected counts, hours, speaker distribution and actual weighted sampling shares. Keep replay and the silence patch. Check the default Mana 3× and replay 2× mix before committing GPU time.
-4. **Start full training from stock Caramel-2** using [Notebook 2](kaggle/02_train_caramel2_fa.ipynb) pointed at the verified clean set. Kaggle 2× T4 only, zero Modal. Confirm world size 2, FP16, FP32 trainables, GradScaler, checkpointing, 8-bit AdamW, batch 1 × 2 × accumulation 8 = 16. Target 4,500 steps, warmup 150, cosine LR 1.2e-4 → 1.5e-5. Verify finite losses and time per step early. Save privately every 500 steps and check both files uploaded. The 11 h cutoff may require another session. Resume restores trainable weights and step from JSON, with fresh optimizer, scaler and data order. Verify paired files before resuming.
-5. **Listen every 500 steps** using the same six prompts, Mana reference and fixed generation settings. Compare against pilot 500 and the prior full checkpoint. Log pronunciation, Ezafe, vowels, accent, pacing, omitted/repeated words, endings, pauses, tone and code-switching. If progress stalls, inspect text/audio pairs, normalization and source balance before extending training. Reserve the 50-prompt benchmark for candidate evaluation. Add ASR transcription and normalized WER/CER separately. The current benchmark CLI reports timing and HNR only.
+1. **Check Kaggle status and the private full-run repo first.** No uploaded checkpoint can also mean the first 500 steps are still running. For a fresh run, import the updated Notebook 2, enable Internet and the HF_TOKEN secret, select GPU T4 x2 and use Save & Run All. Zero Modal.
+2. **Check startup.** Expect world size 2, 58,120 unique clips, 72,000 scheduled primary examples and the counts above. FP16 with FP32 trainables, GradScaler, gradient checkpointing and 8-bit AdamW. Effective batch 16 from 1 × 2 GPUs × 8 accumulation steps. Target 4,500 steps, warmup 150, cosine LR 1.2e-4 → 1.5e-5. Record finite losses, actual seconds per step and memory before estimating runtime.
+3. **Check uploads every 500 steps.** The 11 h trainer cutoff may require another session. Resume from the latest complete safetensors/JSON pair. Keep dataset revision, seed, effective batch and total steps fixed. The trainer restores trainable weights and step, then skips consumed primary rows. Optimizer, scaler and augmentation RNG restart. A resumed run logs the remaining counts.
+4. **Listen every 500 steps** using the same prompts, Mana reference and generation settings. Compare to pilot 500 and the prior full checkpoint. Track pronunciation, Ezafe, vowels, accent, pacing, omitted/repeated words, endings, pauses, tone and code-switching. Investigate alignment and normalization if quality stalls. Reserve the full 50-prompt benchmark for candidates. Add separate ASR transcription and normalized WER/CER. The benchmark CLI reports timing and HNR only.
 
 ## Reproduce a six-prompt audition on the M4
 
-The [audition script](scripts/audition_pashmak.py) is local and untracked. Keep it with this checkout. It merges the checkpoint, bakes `outputs/ref_clips/mana_ref_01.wav` and generates WAVs using absolute paths. The following example uses a temporary merged model and a new output directory to preserve the original pilot samples.
+The [audition script](scripts/audition_pashmak.py) is tracked in Git. It merges the checkpoint, bakes `outputs/ref_clips/mana_ref_01.wav` and generates WAVs using absolute paths. The following example uses a temporary merged model and a new output directory to preserve the original pilot samples.
 
 ```bash
 .venv/bin/python - <<'PY'
@@ -75,14 +108,37 @@ with tempfile.TemporaryDirectory(dir="outputs") as model:
 PY
 ```
 
-For a full checkpoint, download from the full repo and change both the checkpoint and sample paths above.
+All Run 3A checkpoints (`500–4,500`) are already downloaded locally under `outputs/ckpts_full/checkpoints/`. To re-download any checkpoint pair:
 
 ```bash
-.venv/bin/hf download xmanii/nimruz-caramel2-fa-ckpts checkpoints/ckpt_step_000500.safetensors checkpoints/ckpt_step_000500.json --local-dir outputs/ckpts_full
+.venv/bin/hf download xmanii/nimruz-caramel2-fa-ckpts checkpoints/ckpt_step_004500.safetensors checkpoints/ckpt_step_004500.json --local-dir outputs/ckpts_full
 ```
 
-## After the full run
+## Archived alternative RTX 4090 plan — inactive
 
-- Compare the best single checkpoint with a three-way average via `train.export_mlx`. The proposed 3000/3750/4500 mix (0.35/0.25/0.40) needs an extra save at 3750. Decide before training or choose a saved middle step such as 3500. Evaluate both on the same 50 prompts with listening and ASR.
-- If pronunciation still lags, test Harakat/Ezafe with a reviewed text-only pass. The loader needs `text_harakat` in the rows it reads. Consider 15–30 minutes of consented colloquial and FA–EN studio material.
-- Later goals include 5–10 baked Persian voices, phone/date/currency normalization, and an OpenAI-compatible FastAPI speech endpoint with 320 ms WebSocket chunks. Benchmark on an 8 GB RTX before claiming serving performance.
+1. **Commit & push Pashmak-2 code to GitHub `main`** (currently uncommitted locally; `30/30 pytest` verified passing at `22:42 Tehran`):
+   - Modified: `nimruz_tts/lora.py`, `nimruz_tts/model_torch.py`, `train/dataset.py`, `train/train_caramel.py`, `train/export_mlx.py`, `scripts/audition_pashmak.py`, `AGENTS.md`, `ARCHITECTURE.md`, `HANDOFF.md`, `RUN_LOG.md`.
+   - New: `nimruz_tts/g2p_negara.py`, `data/phonemize_manifests.py`, `tests/test_g2p_negara.py`, `scripts/train_rtx4090_v2.sh`.
+   - Keep `brand/` untracked (paused branding side-quest).
+2. **Spin up a 1× RTX 4090 (24 GB, ~\$0.51/hr) pod and run one command:**
+   ```bash
+   git clone https://github.com/xmannii/nimruz-tts && cd nimruz-tts
+   export HF_TOKEN="hf_..."   # rotate token at https://huggingface.co/settings/tokens if not yet rotated
+   MAX_STEPS=4500 ./scripts/train_rtx4090_v2.sh   # ~1.1–1.5h (~$0.65); or MAX_STEPS=9000 (~2.5–3h, ~$1.50)
+   ```
+   - Automatically downloads pinned 116-shard dataset (`rev 34a2f4d`), generates `phonemes_negara_v71_r4.jsonl` and pushes to `xmanii/nimruz-caramel2-latents`, creates private `xmanii/pashmak-v2-negara-ckpts`, and trains BF16 `--full-base-lm --text-mode phoneme --embed-lr-mult 2.0` (`593.5M` trainable params, `1,187 MB` ckpts) with auto-resume.
+3. **Audition Pashmak-2 on M4 MLX (`--text-mode phoneme`):**
+   ```bash
+   .venv/bin/hf download xmanii/pashmak-v2-negara-ckpts checkpoints/ckpt_step_004500.safetensors checkpoints/ckpt_step_004500.json --local-dir outputs/ckpts_v2
+   .venv/bin/python scripts/audition_pashmak.py \
+     --ckpt outputs/ckpts_v2/checkpoints/ckpt_step_004500.safetensors \
+     --model-dir outputs/tmp_v2_4500 \
+     --samples-dir outputs/pashmak_v2_4500_samples \
+     --ref-wav outputs/ref_clips/mana_ref_01.wav \
+     --text-mode phoneme --seed 42 --steps 16 --best-of 2
+   ```
+   Compare head-to-head against Run 3A step `4,500` on the 6 prompts and run the full 50-prompt sealed benchmark + Whisper Persian WER/CER.
+4. **Housekeeping & v2.5 production prep:**
+   - Local disk cleaned (`11.1 GB → 4.4 GB` total: `2.6 GB weights/`, `1.1 GB .venv/`, `734 MB outputs/` including `ckpt_step_004500` + all listening WAVs + `ref_clips/`).
+   - Verify zero CC-BY-SA in `nava_yt` before final commercial release; retain Apache-2.0 `LICENSE` + `NOTICE`.
+   - Bake 5–10 consented Persian voices, add Iranian phone/date/currency edge cases to `textnorm.py`, and build the OpenAI-compatible FastAPI + 320 ms WebSocket streaming endpoint benchmarked on an 8 GB NVIDIA RTX GPU.
