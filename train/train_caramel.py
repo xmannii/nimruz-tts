@@ -440,6 +440,22 @@ def main() -> None:
         print(f"Scheduled examples by source: {dict(counts)}", flush=True)
         paired = sum(len(pool) for pool in dataset.by_speaker.values() if len(pool) > 1)
         print(f"Speaker pairing: {paired} eligible clips, {len(dataset.items) - paired} target-only", flush=True)
+        pm = getattr(dataset, "phoneme_map", None)
+        if pm:
+            tagged_ids = {
+                r["id"]
+                for r in dataset.items
+                if r.get("id") in pm and "<en>" in pm[r["id"]]
+            }
+            if tagged_ids:
+                tagged_by_src = Counter(r["source"] for r in dataset.items if r.get("id") in tagged_ids)
+                draws_500 = sum(1 for i in dataset.index_map[: 500 * effective_batch] if dataset.items[i].get("id") in tagged_ids)
+                draws_1000 = sum(1 for i in dataset.index_map[: 1000 * effective_batch] if dataset.items[i].get("id") in tagged_ids)
+                print(
+                    f"Tagged <en> mixed clips (post-filter): {len(tagged_ids)} unique {dict(tagged_by_src)} | "
+                    f"scheduled draws: {draws_500} by step 500, {draws_1000} by step 1000",
+                    flush=True,
+                )
 
     if args.health_steps:
         if len(loader) == 0 and start_step < args.max_steps:

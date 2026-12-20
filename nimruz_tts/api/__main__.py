@@ -24,7 +24,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--voices-manifest", type=Path, default=None, help="Optional voices metadata JSON.")
     p.add_argument("--g2p-dir", type=Path, default=None, help="Path to Nimruz G2P-v3 / Negara checkpoint.")
     p.add_argument("--g2p-device", default=None, help="G2P device (cpu, cuda, mps).")
-    p.add_argument("--text-mode", choices=("phoneme", "persian"), default=None)
+    p.add_argument("--text-mode", choices=("phoneme", "persian", "tagged", "hybrid"), default=None)
     p.add_argument("--device", default=None, help="PyTorch device (auto, cuda, cuda:0, cpu).")
     p.add_argument("--dtype", choices=("bf16", "fp16", "fp32"), default=None, help="PyTorch weight dtype.")
     p.add_argument(
