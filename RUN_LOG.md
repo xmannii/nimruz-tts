@@ -674,3 +674,31 @@ Built and locally verified (`57/57 pytest`, `50/50` targeted G2P checks, `bash -
   - Updated `scripts/train_pashmak25.sh` with default `MODE=pilot` (`100`-step health/VRAM gate → `1,000`-step controlled `--full-model` vs hybrid A/B) and `MODE=full` (`Stage 2A` → `Stage 2B` 1,000-step speaker-balanced Studio Polish Cooldown).
   - Created companion 50-prompt stress benchmark `eval/prompts_fa_ext_50.jsonl` (`20` conversational, `10` hard FA–EN code-switching, `10` emotional, `10` long-form `30–60s` passages; zero overlap with sealed `eval/prompts_fa_50.jsonl`).
   - *(Local research note: tested local-only `outputs/research_refs/` studio reference voice baking + audio-reactive cotton Pashmak orb video; strictly quarantined from training data and commercial voice bank.)*
+
+### 2026-12-20 — Pre-Flight Fixes, Cached `G2P-v3` Sidecar & Live Kaggle `Pashmak-2.5 Hybrid` Launch (`15:40–17:35 Tehran`)
+
+- **Pre-Flight Audits & Code Hardening (`1508925`, `aff5c66`, `22ead26`, `62/62 pytest` passing):**
+  - Added `--hub-prefix` isolation in `train/train_caramel.py` and `scripts/train_pashmak25.sh` so `pilot_hybrid/`, `pilot_full/`, `stage2a/`, and `stage2b/` never overwrite each other on `xmanii/pashmak-25-ckpts`; fixed `LATEST_2A` checkpoint lookup path for Stage 2B warm-start and added `--push-to-hub` sidecar caching.
+  - Audited `100` mixed FA–EN clips from `yodas2_sidon`: caught YouTube subtitle HTML entities (`&lt;b&gt;` etc.) and Latin acronym expansions (`CPU → si pi yu`) triggering `33/100` false quarantines in `check_label()`. Stripped HTML entities/tags in `nimruz_tts/g2p_negara.py::normalize_mixed_text` and added `3 * n_latin` tolerance in `data/phonemize_manifests.py::check_label` → false-quarantine rate dropped **`33/100 → 0/100`**.
+  - Built self-contained [kaggle/04_train_pashmak25_hybrid.ipynb](kaggle/04_train_pashmak25_hybrid.ipynb) (`2× T4` Pashmak-2.5 Hybrid: `--full-base-lm + --lora-feat-encoder + --text-mode phoneme`, differential LRs `base_lm/feat_enc=5e-6, acoustic LoRAs=1e-5`, warm-start from `ckpt_step_010444.safetensors`, `max_steps=8000`, `max_hours=8.2`) to utilize the user's remaining free Kaggle GPU hours (`$0.00`) while Vast.ai `$9.40` credits clear.
+  - Fixed Cell 3 escaped newline bug in `phon_worker.py` (`f.write(... + "\\n")` → `print(..., file=f)` in `22ead26`, AST-verified both outer cell and inner worker).
+- **`Nimruz G2P-v3` Full-Corpus Sidecar COMPLETED & CACHED ON HUB (`17:12 Tehran`, `~14 min` on Kaggle `2× T4`):**
+  - Phonemized all **`129,116` Persian clips** across all 5 Persian sources with `xmanii/nimruz-g2p-v3` + `--phonemize-latin` and uploaded to private `xmanii/nimruz-caramel2-latents` at rev **`a33a89d6a223520de2179ca759d7976e8058932e`** as **`phonemes_pashmak25_g2pv3.jsonl`** (`22,031,293` bytes / `21.0 MB`). Ready for instant reuse by Vast.ai `pilot_full` with zero re-phonemization cost.
+- **Run 4A — Live Kaggle `2× T4` `Pashmak-2.5 Hybrid` (`pashmak25-hybrid-t4-v1` → `xmanii/pashmak-25-ckpts/pilot_hybrid/`, `private=True`):**
+  - **Dataset loaded:** `129,705` unique clips (`128,000` weighted rows: `neyshekar 51,976`, `cv22_sidon 23,936`, `yodas2_sidon 22,177`, `mana 17,354`, `caramel2_replay 6,400`, `nava_yt 6,157`), **`99,673` same-speaker pairable clips**, `30,032` target-only.
+  - **20-Step Health Gate:** **`[health] PASS`** — peak VRAM `10.03 / 14.56 GiB` (rank 0) and `10.05 / 14.56 GiB` (rank 1), zero FP16 overflows.
+  - **Telemetry (`steps 1–170/8000`, steady `4.76 s/step`):**
+
+| Step | LR (acoustic / LM) | Total loss | Diffusion | Stop | Grad norm | Elapsed |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | `1.00e-7` / `5.00e-8` | 0.9953 | 0.8773 | 0.1180 | 0.674 | 0.1m |
+| 20 | `2.00e-6` / `1.00e-6` | 1.0632 | 0.8944 | 0.1688 | 2.92 | 1.7m |
+| 50 | `5.00e-6` / `2.50e-6` | 0.9746 | 0.8878 | 0.0868 | 0.669 | 4.0m |
+| 130 | `1.00e-5` / `5.00e-6` | 0.9287 | 0.8780 | 0.0507 | 0.570 | 10.4m |
+| 140 | `1.00e-5` / `5.00e-6` | 0.8574 | 0.8207 | 0.0367 | 0.415 | 11.2m |
+| 150 | `1.00e-5` / `5.00e-6` | 0.9070 | 0.8827 | 0.0243 | 0.507 | 12.0m |
+| 160 | `1.00e-5` / `5.00e-6` | 0.9215 | 0.8776 | 0.0440 | 0.338 | 12.8m |
+| 170 | `1.00e-5` / `5.00e-6` | 0.9114 | 0.8768 | 0.0346 | 1.18 | 13.6m |
+
+  - **ETAs:** Step `500` ~`17:56 Tehran`; Step `1,000` (`pilot_hybrid` A/B checkpoint) ~`18:36 Tehran`; full `8.2h` cutoff (`~6,100–6,200` steps) ~`01:25 AM Tehran`.
+- **Vast.ai Readiness:** User's `$9.40` credits are clearing and SSH public key is registered on Vast.ai (`PyTorch (Vast)` CUDA 12.4, `1× RTX 4090 24 GB` at `~$0.394–$0.405/hr`). Next paid step (pending user go-ahead) is ONLY `pilot_full` (`100`-step gate → `1,000` steps `--full-model` `1.10B`, `~$0.35`) for a controlled head-to-head A/B against Kaggle's `pilot_hybrid`.

@@ -1,10 +1,31 @@
-# Pashmak-2 R4 — live handoff
+# Pashmak-2.5 — live handoff
 
-## Completed overnight training · 20 December 2026, Tehran
+## ACTIVE NOW · 20 December 2026, 17:35 Tehran
+
+### 1. Live Free Kaggle `2× T4` Run — `Pashmak-2.5 Hybrid` (`pilot_hybrid` → up to `~6,200` steps)
+- **Notebook:** [kaggle/04_train_pashmak25_hybrid.ipynb](kaggle/04_train_pashmak25_hybrid.ipynb) (`run_id = pashmak25-hybrid-t4-v1`, warm-started from `ckpt_step_010444.safetensors` with `--full-base-lm --lora-feat-encoder --text-mode phoneme`, differential LRs: `base_lm = 5e-6`, `feat_encoder = 5e-6`, `residual_lm/LocDiT LoRAs = 1e-5`, `max_steps = 8000`, `max_hours = 8.2`, `eff_bs = 16`).
+- **`Nimruz G2P-v3` Sidecar ALREADY COMPLETE & CACHED ON HUB (`17:12 Tehran`):**
+  - `129,116` Persian clips phonemized across `2× T4` with `xmanii/nimruz-g2p-v3` + `--phonemize-latin` (~14 min total) and uploaded to private `xmanii/nimruz-caramel2-latents` at rev **`a33a89d6a223520de2179ca759d7976e8058932e`** as **`phonemes_pashmak25_g2pv3.jsonl`** (`22,031,293` bytes / `21.0 MB`). Vast.ai `pilot_full` will reuse this cached sidecar immediately (zero re-phonemization cost).
+- **Verified Live Training Startup & Telemetry (`steps 1–170/8000`):**
+  - **Dataset loaded:** `129,705` unique clips (`128,000` weighted rows: `neyshekar 51,976`, `cv22_sidon 23,936`, `yodas2_sidon 22,177`, `mana 17,354`, `caramel2_replay 6,400`, `nava_yt 6,157`), **`99,673` same-speaker pairable clips**, `30,032` target-only.
+  - **Health Gate (`step 20`):** **`[health] PASS`** — peak VRAM `10.03 / 14.56 GiB` (rank 0), `10.05 / 14.56 GiB` (rank 1), zero FP16 overflows.
+  - **Latest logged steps (`130–170`, warmup finished):** `lr = 1.00e-05` (acoustic) / `5.00e-06` (`base_lm` + `feat_encoder`), total loss **`0.857–0.929`** (`diff = 0.821–0.883`, `stop = 0.024–0.051` — down from `0.06–0.20`), `grad = 0.34–1.18`, locked at **`4.76 s/step`**.
+  - **Private Target Repo:** [`xmanii/pashmak-25-ckpts`](https://huggingface.co/xmanii/pashmak-25-ckpts) (`private=True`, rev `ce98ee33`), uploading every `500` steps into `pilot_hybrid/`.
+  - **ETAs (Tehran):** Step `500` ~**`17:56`** | **Step `1,000` (`pilot_hybrid` A/B baseline)** ~**`18:36`** | Full `8.2h` cutoff (`~6,100–6,200` steps) ~**`01:25 AM`**.
+
+### 2. Pending Paid GPU Step — Vast.ai RTX 4090 (`$9.40` Credits Clearing, DO NOT LAUNCH WITHOUT USER APPROVAL)
+- User has **`$9.40`** clearing on Vast.ai and already added their SSH public key to Vast.ai (`PyTorch (Vast)` CUDA 12.4 template; `1× RTX 4090 24 GB` at `~$0.394–$0.405/hr`).
+- **Next action once Vast.ai pod SSH is provided:** Run ONLY **`pilot_full`** (`100`-step VRAM/throughput/grad gate → `1,000` steps `--full-model` `1.10B` BF16 with differential LRs `5e-6 / 1e-5 / 5e-6`, reusing cached `phonemes_pashmak25_g2pv3.jsonl`, ~`45 min`, `~$0.35`), uploading to `xmanii/pashmak-25-ckpts/pilot_full/`. Destroy pod immediately afterward.
+- **Head-to-Head Pilot A/B on M4 Mac:** Compare `pilot_full` (1,000) vs Kaggle `pilot_hybrid` (1,000 & latest) across emotions (`happy`/`thinking`/`whisper`/`shout`), `<p:500>` pauses, unseen voice cloning, `eval/prompts_fa_50.jsonl` (`Nimruz/Nava` WER/CER), and `eval/prompts_fa_ext_50.jsonl`.
+- **Only after pilot verdict & user go-ahead:** Launch `MODE=full` (`Stage 2A` + `Stage 2B` speaker-balanced 1,000-step Studio Polish Cooldown `--min-hnr 0.72 --max-speaker-share 0.15`, preserving 5% English replay, ~$3.50–$4.50 total).
+
+---
+
+## Completed Milestones · 20 December 2026, Tehran
 
 **Pashmak-2 R4 overnight training on Kaggle `2× T4` is COMPLETE (`10,444` steps in `10.877h` pure train time, `11h 15m` wall-clock cutoff, `~3.75 s/step` avg, `~2.19` epochs).** All **22/22** complete checkpoint pairs (`100`, `500`, `1000`, …, `10000`, `10444`) are uploaded and verified on the [private overnight repo](https://huggingface.co/xmanii/pashmak-2-r4-overnight/tree/main) (`rev 83625a69e0ec42d8bc4525d0cb68871cc5b477a0`).
 
-- **DATASET READY — Kaggle Notebook 1 FINISHED (`xmanii/nimruz-caramel2-latents`, `rev 36d17136527b2b14124d1f9f8e878343089bcaba`, `14:57 Tehran`):** **`173.988h` total** (`173.19h` Persian + `0.80h` EN replay, **`129,916` clips across `258` shards**, **`+66.72h` new** over R4's `107.27h`!):
+- **DATASET READY — Kaggle Notebook 1 FINISHED (`xmanii/nimruz-caramel2-latents`, `rev a33a89d6a223520de2179ca759d7976e8058932e` incl. cached G2P-v3 sidecar):** **`173.988h` total** (`173.19h` Persian + `0.80h` EN replay, **`129,916` clips across `258` shards**, **`+66.72h` new** over R4's `107.27h`!):
   - `Neyshekar` (`CC0-1.0`): **`76.625h`** (`55,216` clips) | `yodas2_sidon` (`CC-BY-3.0`): **`35.672h`** (`23,555` clips, `99.2%` modern Iranian Persian, `8.1%` FA–EN code-switching) | `Mana` (`CC0-1.0`): **`24.505h`** (`18,432` clips) | `cv22_sidon` (`CC0-1.0`): **`21.328h`** (`25,357` clips, `179+` multi-clip verified speakers!) | `nava_yt`: **`15.055h`** (`6,556` clips) | `replay`: `0.802h`. Studio-clean (`HNR ≥ 0.72`): **`~91.1h`**.
 - **NEW — `Nimruz G2P-v3` TRAINED & UPLOADED PRIVATELY (`$0.00` local M4 MPS, `14.9 min`, `62/62 pytest`):**
   - Expanded handcrafted Iranian Persian gold training set (`187 → 302` pairs in [data/g2p_v2_gold.py](data/g2p_v2_gold.py), zero overlap with sealed `43`-sentence eval) + mined `24,005` 5-source clauses (incl. `yodas2_sidon` + `cv22_sidon`) with R6 rules (`آشنا→ASnA`, `بدون→bedune`, `کیلوهرتز→kilohertz`, `به‌طور→betore`, `می‌رسد→miresad`, `خوشحال→xoShAl`, `کی→key`).
@@ -14,9 +35,9 @@
     - `Nimruz G2P-v2` + R6: `30/43 (69.8%)` exact | `1.16%` gold PER
     - **`Nimruz G2P-v3` (raw neural, zero rules):** **`31/43 (72.1%)`** exact | `1.42%` gold PER | **`0.86%` corpus PER (8.6× lower!)**
     - **`Nimruz G2P-v3` + R6:** **`36/43 (83.7%)`** exact | **`0.74%` gold PER (6.5× lower!)** | **`50/50` targeted checks**
-- **Pashmak-2.5 Full-Model & Review Upgrades SHIPPED (`62/62 pytest` passing, ZERO paid GPU started without approval):**
+- **Pashmak-2.5 Full-Model, Pre-Flight & Kaggle Notebook 4 Upgrades SHIPPED (`main @ 22ead26`, `62/62 pytest` passing):**
   - `--full-model` (`1.10B` 100% unfrozen BF16) + `apply_init_checkpoint()` auto-merging R4's 112 acoustic LoRAs with **`< 1e-5` exact forward-pass equivalence** verified in `test_full_model_merge_forward_equivalence`.
-  - Differential LRs (`--base-lm-lr 5e-6`, `--acoustic-lr 1e-5`, `--feat-enc-lr 5e-6`), `--max-speaker-share 0.15` (prevents Mana dominance in Stage 2B), `cv22_sidon` 32+ char hex speaker-hash pairing + `recording_id` anti-leakage guard, `--phonemize-latin` for `yodas2_sidon`'s 1,917 FA–EN clips, and `MODE=pilot` (`100`-step health/VRAM gate → `1,000`-step controlled `--full-model` vs hybrid A/B) in [scripts/train_pashmak25.sh](scripts/train_pashmak25.sh).
+  - Differential LRs (`--base-lm-lr 5e-6`, `--acoustic-lr 1e-5`, `--feat-enc-lr 5e-6`), `--hub-prefix` isolation (`pilot_full`, `pilot_hybrid`, `stage2a`, `stage2b`), `--max-speaker-share 0.15` (prevents Mana dominance in Stage 2B), `cv22_sidon` 32+ char hex speaker-hash pairing + `recording_id` anti-leakage guard, `--phonemize-latin` + HTML tag stripping (`&lt;b&gt;` in YODAS2) + Latin acronym allowance (`flagged` dropped `33/100 → 0/100`), and `MODE=pilot` / `MODE=full` in [scripts/train_pashmak25.sh](scripts/train_pashmak25.sh) + [kaggle/04_train_pashmak25_hybrid.ipynb](kaggle/04_train_pashmak25_hybrid.ipynb).
   - Companion 50-prompt stress benchmark created in [eval/prompts_fa_ext_50.jsonl](eval/prompts_fa_ext_50.jsonl) (`20` conversational, `10` FA–EN code-switching, `10` emotional, `10` long-form `30–60s` passages; `eval/prompts_fa_50.jsonl` kept sealed).
 - **Previous `Nimruz G2P-v2` 50-Prompt Zero-Retrain Baseline on `ckpt_step_010444` (`outputs/eval_pashmak2_10444_g2pv2/report.json`):**
   - **Exact `0.0% WER` prompts:** `9/50` (P1) → `23/50` (P2-R4) → **`29/50 (58%)`** | **48-clean WER/CER:** `6.89% / 2.18%` → **`4.97% / 1.58%`** (Formal `2.90%`, Numbers `2.67%`, Pauses `1.54%`, Tones `5.18%`).
@@ -36,11 +57,10 @@
   - [Pashmak-2 1,000 → 9,500](outputs/pashmak2_1000_vs_9500.wav) (`85.80s`)
   - [Step 9,500 Mana alone](outputs/pashmak2_r4_9500.wav) (`45.84s`) & [Step 10,444 Mana alone](outputs/pashmak2_r4_10444.wav) (`44.72s`)
 - **Frozen run provenance:** Data revision `07f4e46bca0e8bb753d1797cade52313d72c5d2e` (`107.272h`, `147` shards, `72,540` Persian + `800` English training clips, `96` held-out Persian val transcripts). `593.5M` trainable params (full 14-layer `base_lm` + 112 acoustic LoRAs, FP16 + FP32 trainables + 8-bit AdamW, `eff_bs=16`, `lr=6e-5 → 6e-6` over `max_steps=20,000`, `5%` replay, peak VRAM `9.74/9.73 GiB`).
-- **Next Milestone — Pashmak-2.5 Ready for Controlled RTX 4090 Pilot (`62/62 pytest` passing; awaiting user approval before any paid GPU):**
-  1. **Dataset Ready (`173.99h`, `rev 36d1713`):** `Neyshekar` `76.63h` + `yodas2_sidon` `35.67h` + `Mana` `24.51h` + `cv22_sidon` `21.33h` + `nava_yt` `15.06h` + `replay` `0.80h` (`~91.1h` at `HNR ≥ 0.72`).
-  2. **Neural `Nimruz G2P-v3` (DONE & UPLOADED):** Live at private [`xmanii/nimruz-g2p-v3`](https://huggingface.co/xmanii/nimruz-g2p-v3) (`rev b0e6bad`, **`83.7%` exact / `0.74%` PER** on sealed 43-sentence gold eval, `50/50` targeted checks), wired as default in [scripts/train_pashmak25.sh](scripts/train_pashmak25.sh).
-  3. **Controlled RTX 4090 Pilot (`MODE=pilot`, `~$1` total):** 100-step VRAM/throughput/grad gate → 1,000-step A/B (`--full-model` with differential LRs `base_lm=5e-6, acoustic=1e-5, feat_encoder=5e-6` vs hybrid `--full-base-lm + --lora-feat-encoder`). Evaluate on both sealed `prompts_fa_50.jsonl` + `prompts_fa_ext_50.jsonl` before launching `MODE=full` (`Stage 2A` → `Stage 2B` speaker-balanced 1,000-step Studio Polish Cooldown `--min-hnr 0.72 --max-speaker-share 0.15`).
-  4. **Production Voice Bank & 8 GB RTX API:** Bake 6–10 real human close-mic studio Persian voices (replacing local-only `outputs/research_refs/` A/B clips) and stand up the OpenAI-compatible FastAPI + 320 ms WebSocket streaming endpoint.
+- **Production Roadmap After Pashmak-2.5 Pilot (`pilot_hybrid` live on Kaggle; `pilot_full` awaiting Vast.ai credits + user go-ahead):**
+  1. **Compare `pilot_hybrid` (Kaggle `step 1,000+`) vs `pilot_full` (Vast.ai `1× RTX 4090`, `1,000` steps, `~$0.35`):** Evaluate emotions, `<p:500>` pauses, unseen voice cloning, sealed `prompts_fa_50.jsonl`, and `prompts_fa_ext_50.jsonl`.
+  2. **Stage 2A + Stage 2B Studio Polish Cooldown (`MODE=full`):** Run winning recipe + speaker-balanced 1,000-step Studio Polish Cooldown (`--min-hnr 0.72 --max-speaker-share 0.15`, preserving 5% English replay), then evaluate before extending to 2,500–3,000 steps.
+  3. **Production Voice Bank & 8 GB RTX API:** Bake 6–10 real human close-mic studio Persian voices (replacing local-only `outputs/research_refs/` A/B clips) and stand up the OpenAI-compatible FastAPI + 320 ms WebSocket streaming endpoint.
 - [Run log](RUN_LOG.md) has the full 22-step validation table, SHA-256 checksums, 50-prompt `Nimruz/Nava` WER/CER tables, and listening notes. [Guide](kaggle/README_KAGGLE.md) describes the self-contained build.
 
 ## Historical context — completed Pashmak-1 baseline
