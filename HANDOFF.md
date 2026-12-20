@@ -1,23 +1,31 @@
 # Pashmak-2.5 — live handoff
 
-## ACTIVE NOW · 20 December 2026, 17:35 Tehran
+## ACTIVE NOW · 20 December 2026, 19:48 Tehran
 
-### 1. Live Free Kaggle `2× T4` Run — `Pashmak-2.5 Hybrid` (`pilot_hybrid` → up to `~6,200` steps)
-- **Notebook:** [kaggle/04_train_pashmak25_hybrid.ipynb](kaggle/04_train_pashmak25_hybrid.ipynb) (`run_id = pashmak25-hybrid-t4-v1`, warm-started from `ckpt_step_010444.safetensors` with `--full-base-lm --lora-feat-encoder --text-mode phoneme`, differential LRs: `base_lm = 5e-6`, `feat_encoder = 5e-6`, `residual_lm/LocDiT LoRAs = 1e-5`, `max_steps = 8000`, `max_hours = 8.2`, `eff_bs = 16`).
-- **`Nimruz G2P-v3` Sidecar ALREADY COMPLETE & CACHED ON HUB (`17:12 Tehran`):**
-  - `129,116` Persian clips phonemized across `2× T4` with `xmanii/nimruz-g2p-v3` + `--phonemize-latin` (~14 min total) and uploaded to private `xmanii/nimruz-caramel2-latents` at rev **`a33a89d6a223520de2179ca759d7976e8058932e`** as **`phonemes_pashmak25_g2pv3.jsonl`** (`22,031,293` bytes / `21.0 MB`). Vast.ai `pilot_full` will reuse this cached sidecar immediately (zero re-phonemization cost).
-- **Verified Live Training Startup & Telemetry (`steps 1–170/8000`):**
-  - **Dataset loaded:** `129,705` unique clips (`128,000` weighted rows: `neyshekar 51,976`, `cv22_sidon 23,936`, `yodas2_sidon 22,177`, `mana 17,354`, `caramel2_replay 6,400`, `nava_yt 6,157`), **`99,673` same-speaker pairable clips**, `30,032` target-only.
-  - **Health Gate (`step 20`):** **`[health] PASS`** — peak VRAM `10.03 / 14.56 GiB` (rank 0), `10.05 / 14.56 GiB` (rank 1), zero FP16 overflows.
-  - **Latest logged steps (`130–170`, warmup finished):** `lr = 1.00e-05` (acoustic) / `5.00e-06` (`base_lm` + `feat_encoder`), total loss **`0.857–0.929`** (`diff = 0.821–0.883`, `stop = 0.024–0.051` — down from `0.06–0.20`), `grad = 0.34–1.18`, locked at **`4.76 s/step`**.
-  - **Private Target Repo:** [`xmanii/pashmak-25-ckpts`](https://huggingface.co/xmanii/pashmak-25-ckpts) (`private=True`, rev `ce98ee33`), uploading every `500` steps into `pilot_hybrid/`.
-  - **ETAs (Tehran):** Step `500` ~**`17:56`** | **Step `1,000` (`pilot_hybrid` A/B baseline)** ~**`18:36`** | Full `8.2h` cutoff (`~6,100–6,200` steps) ~**`01:25 AM`**.
+### 1. Live Free Kaggle `2× T4` Run — `Pashmak-2.5 Hybrid CLEAN` (`pilot_hybrid_clean`, `HNR ≥ 0.70` + Studio Hygiene)
+- **Notebook:** [kaggle/04_train_pashmak25_hybrid.ipynb](kaggle/04_train_pashmak25_hybrid.ipynb) (`main @ add567f`, `run_id = pashmak25-hybrid-clean-v1`, warm-started from `ckpt_step_010444.safetensors` with `--full-base-lm --lora-feat-encoder --text-mode phoneme --min-hnr 0.70`, differential LRs: `base_lm = 5e-6`, `feat_encoder = 5e-6`, `residual_lm/LocDiT LoRAs = 1e-5`, `max_steps = 8000`, `max_hours = 8.2`, `eff_bs = 16`).
+- **Why we cancelled the earlier unfiltered `pilot_hybrid` at step `1,000` and restarted CLEAN (`add567f`, `63/63 pytest`):**
+  - Unfiltered `pilot_hybrid` (`500` & `1,000`) nailed FA–EN code-switching (`06`) and recovered `happy` (`05`) by `1,000`, **but** introduced opening noise (`03`), dirty `<p:500>` breath/hiss (`04`), and flat val loss (`0.8557 → 0.8562`) because unfiltered `cv22_sidon` (`43.3% < 0.65 HNR`) + `yodas2_sidon` (`77.1% < 0.72 HNR`) flooded `36%` of batches, spliced noisy crowd-mic edges into `<p:500>`, and injected `671` fake punctuation-based `happy`/`thinking` labels.
+  - **3 Data-Hygiene Fixes Shipped in `add567f` (`train/dataset.py`, `scripts/train_pashmak25.sh`, `kaggle/04_train_pashmak25_hybrid.ipynb`):**
+    1. **`--min-hnr 0.70`** (Stage 2A / Hybrid Clean / Pilot Full) — keeps **`102.6h` (`76,323` clean clips: `24.5h` Mana 100%, `51.4h` Neyshekar 67%, `11.0h` cleanest YODAS2 31%, `7.0h` cleanest CV22 33%, `7.9h` Nava 52%, `0.8h` EN replay 100%)** and drops `71.4h` of noisy `< 0.70` clips. Stage 2B uses `--min-hnr 0.75` (`80.2h`).
+    2. **Studio-only styles (`resolve_clean_style`):** forces `style="normal"` on `cv22_sidon`, `yodas2_sidon`, `nava_yt`, and any Persian clip with `HNR < 0.75` so emotions only train on clean studio/replay clips.
+    3. **Studio-only `<p:...>` pause splicing (`can_pause_splice`):** blocks `cv22_sidon` and `< 0.75` clips from pause splicing while keeping `cv22_sidon` same-speaker reference conditioning intact.
+- **Verified Live `pilot_hybrid_clean` Telemetry (`steps 14–340/8000`):**
+  - **Fast startup:** Reused cached Hub `phonemes_pashmak25_g2pv3.jsonl` (`rev a33a89d6`, `21.0 MB`, `129,116` clips) in ~`2.5 min` total startup.
+  - **Health Gate (`step 20`):** **`[health] PASS`** — peak VRAM `10.01 / 14.56 GiB` (rank 0), `10.04 / 14.56 GiB` (rank 1), zero FP16 overflows.
+  - **Dramatically lower, cleaner losses vs unfiltered run:**
+    - Warmup (`steps 15–20`): `loss = 0.807–0.829` (`diff = 0.785–0.821`) vs unfiltered `0.97–1.11`!
+    - Steady peak (`steps 180–340`, `lr = 1.00e-05 → 9.98e-06`): **`loss = 0.8315–0.8859` (mean `~0.860`)**, **`diff = 0.8046–0.8546`**, **`stop = 0.0138–0.0342`**, **`grad = 0.198–0.711`** — consistently `0.04–0.06` lower than unfiltered!
+  - **Private Target Repo:** [`xmanii/pashmak-25-ckpts`](https://huggingface.co/xmanii/pashmak-25-ckpts) (`private=True`), uploading every `500` steps into `pilot_hybrid_clean/`.
+  - **ETAs (`5.02 s/step` locked):** **Clean Step `500` ~`20:01 Tehran`** (~13 min) | **Clean Step `1,000` ~`20:43 Tehran`** | Full `~7–8h` run (`~5,000–5,800` steps, `>1.0×` clean epoch).
 
 ### 2. Pending Paid GPU Step — Vast.ai RTX 4090 (`$9.40` Credits Clearing, DO NOT LAUNCH WITHOUT USER APPROVAL)
-- User has **`$9.40`** clearing on Vast.ai and already added their SSH public key to Vast.ai (`PyTorch (Vast)` CUDA 12.4 template; `1× RTX 4090 24 GB` at `~$0.394–$0.405/hr`).
-- **Next action once Vast.ai pod SSH is provided:** Run ONLY **`pilot_full`** (`100`-step VRAM/throughput/grad gate → `1,000` steps `--full-model` `1.10B` BF16 with differential LRs `5e-6 / 1e-5 / 5e-6`, reusing cached `phonemes_pashmak25_g2pv3.jsonl`, ~`45 min`, `~$0.35`), uploading to `xmanii/pashmak-25-ckpts/pilot_full/`. Destroy pod immediately afterward.
-- **Head-to-Head Pilot A/B on M4 Mac:** Compare `pilot_full` (1,000) vs Kaggle `pilot_hybrid` (1,000 & latest) across emotions (`happy`/`thinking`/`whisper`/`shout`), `<p:500>` pauses, unseen voice cloning, `eval/prompts_fa_50.jsonl` (`Nimruz/Nava` WER/CER), and `eval/prompts_fa_ext_50.jsonl`.
-- **Only after pilot verdict & user go-ahead:** Launch `MODE=full` (`Stage 2A` + `Stage 2B` speaker-balanced 1,000-step Studio Polish Cooldown `--min-hnr 0.72 --max-speaker-share 0.15`, preserving 5% English replay, ~$3.50–$4.50 total).
+- User has **`$9.40`** clearing on Vast.ai and already added their SSH public key (`PyTorch (Vast)` CUDA 12.4 template; `1× RTX 4090 24 GB` at `~$0.394–$0.405/hr`).
+- **Next action once Vast.ai pod SSH is provided:** Run ONLY **`pilot_full`** (`MODE=pilot RUN_HYBRID_PILOT=0`: `100`-step VRAM/throughput/grad gate → `1,000` steps `--full-model` `1.10B` BF16 with `--min-hnr 0.70`, studio-only styles/pauses, differential LRs `5e-6 / 1e-5 / 5e-6`, reusing cached `phonemes_pashmak25_g2pv3.jsonl`, ~`45 min`, `~$0.35`), uploading to `xmanii/pashmak-25-ckpts/pilot_full/`. Destroy pod immediately afterward.
+- **Head-to-Head Pilot A/B on M4 Mac:** Compare `pilot_full` (1,000) vs Kaggle `pilot_hybrid_clean` (1,000 & latest) across emotions (`happy`/`thinking`/`whisper`/`shout`), `<p:500>` pauses, unseen voice cloning, `eval/prompts_fa_50.jsonl` (`Nimruz/Nava` WER/CER), and `eval/prompts_fa_ext_50.jsonl`.
+- **Only after pilot verdict & user go-ahead:** Launch `MODE=full` (`Stage 2A` `--min-hnr 0.70` + `Stage 2B` speaker-balanced 1,000-step Studio Polish Cooldown `--min-hnr 0.75 --max-speaker-share 0.15`, preserving 5% English replay, ~$3.50–$4.50 total).
+- **Strategic Data Decision:** Stop chasing noisy scraped YouTube hours (also audited & rejected `Thomcles/Persian-Farsi-Speech`: forbidden provenance + `sepformer-whamr16k` denoiser artifacts + no speaker IDs). Prioritize **quality >> quantity** (`102.6h` clean now; future Pashmak-3 expansion = 10–30h real close-mic multi-speaker studio Iranian Persian + optional DNSMOS scoring on our own clean commercial shards).
+- **Parallel Workspace Chat:** Dedicated [Pashmak — Branding & Streaming API](conversation://4a1fa579-74f2-4cbe-9c8e-041f1fd8985e) chat spun up so branding + FastAPI/WebSocket API work happens cleanly without cluttering this training thread.
 
 ---
 

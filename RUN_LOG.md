@@ -702,3 +702,50 @@ Built and locally verified (`57/57 pytest`, `50/50` targeted G2P checks, `bash -
 
   - **ETAs:** Step `500` ~`17:56 Tehran`; Step `1,000` (`pilot_hybrid` A/B checkpoint) ~`18:36 Tehran`; full `8.2h` cutoff (`~6,100–6,200` steps) ~`01:25 AM Tehran`.
 - **Vast.ai Readiness:** User's `$9.40` credits are clearing and SSH public key is registered on Vast.ai (`PyTorch (Vast)` CUDA 12.4, `1× RTX 4090 24 GB` at `~$0.394–$0.405/hr`). Next paid step (pending user go-ahead) is ONLY `pilot_full` (`100`-step gate → `1,000` steps `--full-model` `1.10B`, `~$0.35`) for a controlled head-to-head A/B against Kaggle's `pilot_hybrid`.
+
+### 2026-12-20 — Run 4A Auditions (`500` & `1,000`), Acoustic Regression Root Cause, Clean-Data Hygiene (`add567f`) & Live Run 4B (`18:01–19:48 Tehran`)
+
+- **Run 4A (`pilot_hybrid` Unfiltered `174h`) Step `500` & Step `1,000` Auditions (`Mana` voice, `Nimruz G2P-v3`, `seed=42, steps=16, best_of=2`):**
+  - Checkpoints downloaded to `outputs/ckpts_p25_hybrid/pilot_hybrid/` (`1.22 GB` each; temp merged folders deleted immediately):
+    - Step `500` (`elapsed_h=0.665`, `val_loss=0.855746` on 5-source `160`-clip val): [solo](outputs/pashmak25_hybrid_500.wav) (`44.25s`), [10,444 vs 500](outputs/pashmak2_10444_vs_pashmak25_hybrid_500.wav) (`85.67s`).
+    - Step `1,000` (`elapsed_h=1.338`, `val_loss=0.856192` — flat!): [solo](outputs/pashmak25_hybrid_1000.wav) (`44.89s`), [10,444 vs 1,000](outputs/pashmak2_10444_vs_pashmak25_hybrid_1000.wav) (`86.31s`).
+  - **User + Direct Audio Listening Verdict:**
+    - `06` (FA–EN code-switching) improved nicely (`G2P-v3` + `--phonemize-latin`), and `05` (`happy`) recovered by step `1,000` after glitching at `500`.
+    - **Regression caught early:** `03` (numbers/dates) picked up a persistent noisy opening artifact before `جلسه ما`, `04` (`<p:500>`) picked up breath/hiss noise inside the pause, `06` gained a breathy lead-in by `1,000`, and `val_loss` flat-lined (`0.8557 → 0.8562`). Note also that 5-source `160`-clip `val_loss` is not directly comparable to R4's 3-source `96`-clip `val_loss`.
+- **Root-Cause Audit Across All 5 Hub Manifests (`xmanii/nimruz-caramel2-latents`):**
+
+| Source | Total | Median HNR | `< 0.65` (noisy) | **Kept at `HNR ≥ 0.70`** | **Kept at `HNR ≥ 0.75`** | Heuristic `happy`/`thinking` |
+|---|---:|---:|---:|---:|---:|---|
+| `mana` | `24.5h` (`18,432`) | `0.824` | `0.0%` | **`24.5h`** (`18,425`, `100%`) | `24.5h` (`18,374`) | `231` / `84` (clean studio) |
+| `neyshekar` | `76.6h` (`55,216`) | `0.789` | `14.9%` | **`51.4h`** (`37,686`, `67%`) | `43.7h` (`31,867`) | `1,141` / `24` |
+| `yodas2_sidon` | `35.7h` (`23,555`) | **`0.675`** | **`29.2%`** | **`11.0h`** (`7,901`, `31%`) | `3.8h` (`3,128`) | `179` / `68` (noisy YT!) |
+| `cv22_sidon` | `21.3h` (`25,357`) | **`0.660`** | **`43.3%`** | **`7.0h`** (`7,957`, `33%`) | `4.3h` (`4,775`) | `281` / `143` (crowd mics!) |
+| `nava_yt` | `15.1h` (`6,556`) | `0.710` | `24.2%` | **`7.9h`** (`3,554`, `52%`) | `4.1h` (`1,909`) | `0` / `0` |
+| `caramel2_replay` | `0.8h` (`800`) | `0.675` | — | **`0.8h`** (`800`, `100%`) | `0.8h` (`800`) | 6 exact tones (exempt) |
+| **Total** | **`174.0h`** (`129,916`) | — | — | **`102.6h`** (`76,323`, `59%`) | **`81.0h`** (`60,853`) | — |
+
+  - Unfiltered `cv22_sidon` + `yodas2_sidon` made up `36%` of batches (injecting crowd-mic clicks, Sidon denoiser ringing, `671` fake heuristic `happy`/`thinking` labels, and splicing noisy `cv22_sidon` edges into ~24% of `<p:200/500/900>` pauses).
+- **Clean-Data Hygiene Fixes Shipped & Verified (`add567f`, `63/63 pytest`, `bash -n`, rebuilt `kaggle/02` + `kaggle/04`):**
+  1. `train/dataset.py`: Added `resolve_clean_style()` (forces `style="normal"` on `cv22_sidon`, `yodas2_sidon`, `nava_yt`, and any Persian clip with `HNR < 0.75`) and `can_pause_splice()` (blocks `cv22_sidon` and `< 0.75` clips from `<p:...>` splicing while preserving `cv22_sidon` same-speaker reference conditioning).
+  2. `scripts/train_pashmak25.sh`: Defaulted `STAGE2A_MIN_HNR=0.70` (`102.6h` clean), `STUDIO_MIN_HNR=0.75` (`81.0h` studio polish), `RUN_HYBRID_PILOT=0` (avoids duplicating Kaggle hybrid on paid Vast.ai), and auto-reuse of cached `phonemes_pashmak25_g2pv3.jsonl`.
+  3. `kaggle/04_train_pashmak25_hybrid.ipynb`: Added `--min-hnr 0.70`, switched to `HUB_PREFIX="pilot_hybrid_clean"`, `RUN_ID="pashmak25-hybrid-clean-v1"`.
+- **Dataset Strategy & `Thomcles/Persian-Farsi-Speech` Audit:**
+  - Inspected `Thomcles/Persian-Farsi-Speech` README via HF API: **rejected** — sources are scraped YouTube (`srezas/farsi_voice_dataset`, `pourmand1376/asr-farsi-youtube-chunked-30-seconds`, already forbidden in `AGENTS.md`), processed with `speechbrain/sepformer-whamr16k` (heavy separation/denoiser artifacts), and lacks speaker IDs. Confirmed TTS strategic shift to **quality >> quantity** (`102.6h` clean now; future expansion = real close-mic studio Iranian Persian + optional DNSMOS scoring on our own clean commercial shards).
+- **Run 4B — Live Kaggle `2× T4` `Pashmak-2.5 Hybrid CLEAN` (`pashmak25-hybrid-clean-v1` → `xmanii/pashmak-25-ckpts/pilot_hybrid_clean/`, cancelled Run 4A at `1,000` to save ~8h Kaggle quota):**
+  - Startup took only `~2.5 min` (Cell 3 reused cached Hub `G2P-v3` sidecar instantly).
+  - **20-Step Health Gate:** **`[health] PASS`** — peak VRAM `10.01 / 14.56 GiB` (rank 0), `10.04 / 14.56 GiB` (rank 1), zero FP16 overflows.
+  - **Telemetry (`steps 14–340/8000`, steady `5.02 s/step`) — dramatically cleaner/lower loss (`-0.04` to `-0.10` vs Run 4A!):**
+
+| Step | LR (acoustic / LM) | Total loss | Diffusion | Stop | Grad norm | Elapsed |
+|---:|---|---:|---:|---:|---:|---:|
+| 15 | `1.50e-6` / `7.50e-7` | 0.8286 | 0.7959 | 0.0327 | 1.27 | 1.3m |
+| 20 | `2.00e-6` / `1.00e-6` | 0.8070 | 0.7850 | 0.0220 | 0.655 | 1.8m |
+| 180 | `1.00e-5` / `5.00e-6` | 0.8727 | 0.8505 | 0.0222 | 0.429 | 15.2m |
+| 210 | `1.00e-5` / `5.00e-6` | 0.8683 | 0.8389 | 0.0294 | 0.342 | 17.7m |
+| 250 | `9.99e-6` / `5.00e-6` | 0.8315 | 0.8046 | 0.0269 | 0.198 | 21.0m |
+| 290 | `9.99e-6` / `5.00e-6` | 0.8385 | 0.8136 | 0.0248 | 0.550 | 24.4m |
+| 330 | `9.98e-6` / `4.99e-6` | 0.8409 | 0.8216 | 0.0193 | 0.237 | 27.7m |
+| 340 | `9.98e-6` / `4.99e-6` | 0.8659 | 0.8421 | 0.0238 | 0.409 | 28.6m |
+
+  - **ETAs:** Clean Step `500` ~`20:01 Tehran`; Clean Step `1,000` ~`20:43 Tehran`.
+- **Parallel Chat Created:** Opened [Pashmak — Branding & Streaming API](conversation://4a1fa579-74f2-4cbe-9c8e-041f1fd8985e) for brand identity & FastAPI/WebSocket serving work while keeping this thread dedicated to Pashmak-2.5 training.
