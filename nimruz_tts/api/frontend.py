@@ -237,15 +237,22 @@ class TextFrontend:
                 self._cache.move_to_end(key)
                 return cached
 
-        if mode == "hybrid" and self._g2p is not None:
+        if mode == "tagged":
+            if self._g2p is None:
+                raise RuntimeError("text_mode='tagged' requires Negara/Nimruz G2P to be loaded.")
+            with self._lock:
+                out = self._g2p.convert(text, normalize=True, phonemize_latin=False, tag_latin=True)
+        elif mode == "hybrid":
+            if self._g2p is None:
+                raise RuntimeError("text_mode='hybrid' requires Negara/Nimruz G2P to be loaded.")
             from nimruz_tts.g2p_negara import has_persian, normalize_mixed_text
             from nimruz_tts.pashmak3 import format_hybrid_text
 
             raw_norm = normalize_mixed_text(text)
             if has_persian(raw_norm):
                 with self._lock:
-                    ph = self._g2p.convert(text, normalize=True, phonemize_latin=False)
-                out = format_hybrid_text(raw_norm, ph, is_english=False)
+                    ph = self._g2p.convert(text, normalize=True, phonemize_latin=False, tag_latin=True)
+                out = format_hybrid_text(raw_norm, ph, is_english=False, source_tagged=True)
             else:
                 out = raw_norm
         elif mode == "phoneme" and self._g2p is not None:

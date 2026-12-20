@@ -144,8 +144,19 @@ def main() -> None:
     model.save_pretrained_weights(out_model)
     model.save_config(args.out_dir / "config.json")
 
-    # Copy companion runtime files so out-dir is a drop-in Caramel-2 / Pashmak-3 folder
-    for fname in ("tokenizer.json", "vocoder.safetensors", "voices.safetensors", "caramel.py", "LICENSE", "NOTICE"):
+    # Copy companion runtime files so out-dir is a drop-in Caramel-2 / Pashmak-3 folder.
+    # Skip voices.safetensors when layer depth changed (14/4 -> 16/6) so stale caches are never copied silently.
+    layer_depth_changed = (extra_base > 0) or (extra_res > 0)
+    copy_files = ["tokenizer.json", "vocoder.safetensors", "caramel.py", "LICENSE", "NOTICE"]
+    if not layer_depth_changed:
+        copy_files.append("voices.safetensors")
+    else:
+        print(
+            f"[warn] Layer depth changed ({orig_base_n}/{orig_res_n} -> {len(model.base_lm.layers)}/{len(model.residual_lm.layers)}); "
+            "skipping voices.safetensors copy — rebake voices against this exported checkpoint before inference.",
+            flush=True,
+        )
+    for fname in copy_files:
         src = args.weights_dir / fname
         if src.exists():
             shutil.copy2(src, args.out_dir / fname)

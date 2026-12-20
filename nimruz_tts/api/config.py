@@ -10,7 +10,7 @@ from typing import Literal, Optional, Tuple
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 BackendKind = Literal["auto", "mlx", "torch", "mock"]
-TextMode = Literal["phoneme", "persian"]
+TextMode = Literal["phoneme", "persian", "tagged", "hybrid"]
 TorchDtype = Literal["bf16", "fp16", "fp32"]
 
 
@@ -118,8 +118,8 @@ class APISettings:
             raise ValueError(f"Invalid PASHMAK_BACKEND={backend_raw!r}; expected auto|mlx|torch|mock")
 
         text_mode_raw = os.getenv("PASHMAK_TEXT_MODE", "phoneme").strip().lower()
-        if text_mode_raw not in {"phoneme", "persian"}:
-            raise ValueError(f"Invalid PASHMAK_TEXT_MODE={text_mode_raw!r}; expected phoneme|persian")
+        if text_mode_raw not in {"phoneme", "persian", "tagged", "hybrid"}:
+            raise ValueError(f"Invalid PASHMAK_TEXT_MODE={text_mode_raw!r}; expected phoneme|persian|tagged|hybrid")
 
         dtype_raw = os.getenv("PASHMAK_TORCH_DTYPE", "bf16").strip().lower()
         if dtype_raw not in {"bf16", "fp16", "fp32"}:

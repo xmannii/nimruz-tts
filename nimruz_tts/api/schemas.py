@@ -10,7 +10,7 @@ AudioFormat = Literal["wav", "pcm", "mp3", "opus", "flac", "aac"]
 StreamFormat = Literal["pcm_s16le", "pcm_f32le"]
 ToneName = Literal["normal", "thinking", "happy", "excited", "serious", "shout"]
 ScheduleName = Literal["cosine125_180", "cosine130_185", "linear120_185", "flat125"]
-TextModeName = Literal["phoneme", "persian", "hybrid"]
+TextModeName = Literal["phoneme", "persian", "tagged", "hybrid"]
 
 SUPPORTED_TONES: tuple[str, ...] = ("normal", "thinking", "happy", "excited", "serious", "shout")
 SUPPORTED_SCHEDULES: tuple[str, ...] = ("cosine125_180", "cosine130_185", "linear120_185", "flat125")

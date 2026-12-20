@@ -589,13 +589,19 @@ class NegaraG2P:
         normalize: bool = True,
         batch_size: int = 64,
         phonemize_latin: bool = False,
+        tag_latin: bool = False,
     ) -> List[str]:
         """Convert Persian (or mixed FA-EN) sentences into phonemic ASCII with preserved prosody.
 
-        When ``phonemize_latin=True`` and a sentence contains Persian text, inline Latin/English
-        spans are mapped to collision-free Negara phonemes (preventing raw ``C``->چ / ``x``->خ
-        misreadings in Persian phoneme mode) while pure-English inputs pass through untouched.
+        - When ``phonemize_latin=True`` and a sentence contains Persian text, inline Latin/English
+          spans are mapped to collision-free Negara phonemes while pure-English inputs pass through untouched.
+        - When ``tag_latin=True`` (mutually exclusive with ``phonemize_latin``) and a sentence contains
+          Persian text, inline Latin/English spans with letters are wrapped directly at the source segment
+          boundary as ``<en>...</en>`` before joining, eliminating false matches on Persian homographs
+          like ``من`` (``man``) or ``بد`` (``bad``).
         """
+        if phonemize_latin and tag_latin:
+            raise ValueError("phonemize_latin=True and tag_latin=True cannot be enabled together.")
         all_segments: List[List[Tuple[str, str]]] = []
         persian_spans: List[str] = []
         is_persian_row: List[bool] = []
@@ -622,16 +628,31 @@ class NegaraG2P:
                     if idx + 1 < len(segs) and segs[idx + 1][0] == "latin":
                         ph = _repair_pre_latin_boundary(val, ph)
                     rebuilt.append(("persian", ph))
-                elif kind == "latin" and phonemize_latin and row_has_fa:
-                    rebuilt.append(("latin", latin_to_negara_phonemes(val)))
+                elif kind == "latin" and row_has_fa:
+                    if phonemize_latin:
+                        rebuilt.append(("latin", latin_to_negara_phonemes(val)))
+                    elif tag_latin and re.search(r"[A-Za-z]", val):
+                        rebuilt.append(("latin", f"<en>{val}</en>"))
+                    else:
+                        rebuilt.append((kind, val))
                 else:
                     rebuilt.append((kind, val))
             results.append(join_segments(rebuilt))
         return results
 
-    def convert(self, text: str, normalize: bool = True, phonemize_latin: bool = False) -> str:
+    def convert(
+        self,
+        text: str,
+        normalize: bool = True,
+        phonemize_latin: bool = False,
+        tag_latin: bool = False,
+    ) -> str:
         return self.convert_batch(
-            [text], normalize=normalize, batch_size=1, phonemize_latin=phonemize_latin
+            [text],
+            normalize=normalize,
+            batch_size=1,
+            phonemize_latin=phonemize_latin,
+            tag_latin=tag_latin,
         )[0]
 
 

@@ -72,11 +72,12 @@ def fingerprint(text: str) -> str:
 
 def check_label(text: str, phones: str, phonemize_latin: bool = False) -> bool:
     """Flag severe mismatches for manual review before publishing labels."""
-    if not phones.strip() or has_persian(phones):
+    cleaned = phones.replace("<en>", "").replace("</en>", "")
+    if not cleaned.strip() or has_persian(cleaned):
         return False
     src = surface_words(normalize_mixed_text(text))
     n = len(src)
-    m = len(phones.split())
+    m = len(cleaned.split())
     latin_bonus = 3 * sum(1 for w in src if any("a" <= c.lower() <= "z" for c in w)) if phonemize_latin else 0
     return m <= n + max(1, n // 8) + latin_bonus and m >= n - src.count("ی") - max(1, n // 5)
 
@@ -94,7 +95,11 @@ def main() -> None:
                         help="Exclude up to this share of suspect labels instead of failing (default strict)")
     parser.add_argument("--phonemize-latin", action="store_true",
                         help="Convert inline Latin/English spans inside Persian sentences into collision-free Negara phonemes")
+    parser.add_argument("--tag-latin", action="store_true",
+                        help="Wrap inline Latin/English spans at source segment boundaries with <en>...</en> (Arm B compact format)")
     args = parser.parse_args()
+    if args.phonemize_latin and args.tag_latin:
+        parser.error("Cannot enable both --phonemize-latin and --tag-latin")
     if not 0 <= args.quarantine_fraction <= 1:
         parser.error("quarantine-fraction must be in [0,1]")
 
@@ -142,7 +147,11 @@ def main() -> None:
                 cids = [c[0] for c in chunk]
                 txts = [c[1] for c in chunk]
                 phones = g2p.convert_batch(
-                    txts, normalize=True, batch_size=args.batch_size, phonemize_latin=args.phonemize_latin
+                    txts,
+                    normalize=True,
+                    batch_size=args.batch_size,
+                    phonemize_latin=args.phonemize_latin,
+                    tag_latin=args.tag_latin,
                 )
                 for cid, ph in zip(cids, phones, strict=True):
                     existing[cid] = ph

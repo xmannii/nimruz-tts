@@ -132,6 +132,12 @@ class MLXTTSBackend(TTSBackend):
             self.cfg["vocoder_rates"],
         )
 
+        self.voices: Dict[str, Dict[str, object]] = {}
+        self._flow_steps: Dict[int, object] = {}
+        self._ar_steps: Dict[tuple[int, int], object] = {}
+        self._sched_cache: Dict[tuple[int, str], tuple[mx.array, mx.array, mx.array, int]] = {}
+        self._reload_voices_on_worker(self.voices_path)
+
     def _load_pashmak3_checkpoint(self, path: Path) -> None:
         raw = mx.load(str(path))
         style_weights = []
@@ -175,12 +181,6 @@ class MLXTTSBackend(TTSBackend):
         s_lm, s_dit = self.style_encoder(vec)
         return s_lm, s_dit
 
-        self.voices: Dict[str, Dict[str, object]] = {}
-        self._flow_steps: Dict[int, object] = {}
-        self._ar_steps: Dict[tuple[int, int], object] = {}
-        self._sched_cache: Dict[tuple[int, str], tuple[mx.array, mx.array, mx.array, int]] = {}
-        self._reload_voices_on_worker(self.voices_path)
-
     def list_voice_ids(self) -> List[str]:
         return list(self.voices.keys())
 
@@ -190,6 +190,18 @@ class MLXTTSBackend(TTSBackend):
         raw_voices = mx.load(str(resolved))
         loaded: Dict[str, Dict[str, object]] = {}
         for vid in voice_ids:
+            for key, stack in (
+                ("bk", self.model.base_lm),
+                ("bv", self.model.base_lm),
+                ("rk", self.model.residual_lm),
+                ("rv", self.model.residual_lm),
+            ):
+                depth = int(raw_voices[f"{vid}.{key}"].shape[0])
+                if depth != len(stack.layers):
+                    raise ValueError(
+                        f"Voice {vid!r} cache {key} has {depth} layers, expected {len(stack.layers)}. "
+                        "Rebake the voice bank against this checkpoint."
+                    )
             loaded[vid] = {
                 "bk": raw_voices[f"{vid}.bk"].astype(mx.bfloat16),
                 "bv": raw_voices[f"{vid}.bv"].astype(mx.bfloat16),

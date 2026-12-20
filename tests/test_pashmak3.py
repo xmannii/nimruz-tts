@@ -399,3 +399,38 @@ def test_pashmak3_export_mlx_roundtrip(tmp_path: Path):
         p3_model.base_lm.layers[p3_model.expanded_base_layers[0]].self_attn.o_proj.weight.float(),
         atol=1e-2,
     )
+    # Layer depth changed (2/1 -> 4/3), so stale voices.safetensors must NOT be copied
+    assert not (out_dir / "voices.safetensors").exists()
+
+
+G2P_V3_DIR = REPO_ROOT / "weights" / "nimruz-g2p-v3"
+
+
+@pytest.mark.skipif(not G2P_V3_DIR.exists(), reason="Nimruz G2P-v3 weights not present locally")
+def test_source_tagged_english_no_persian_homograph_collision():
+    """F2 regression: source-segment tag_latin=True must never tag Persian 'من' (man) or 'بد' (bad) as <en>."""
+    from data.phonemize_manifests import check_label
+    from nimruz_tts.api.frontend import TextFrontend
+    from nimruz_tts.g2p_negara import NegaraG2P
+
+    g2p = NegaraG2P(checkpoint_dir=G2P_V3_DIR, device="cpu", num_beams=1)
+    cases = [
+        "من معنی man رو می‌دونم.",
+        "هوای بد رو به انگلیسی bad می‌گن.",
+        "مدل RTX 3090 رو خریدم.",
+        "Budgetمون رو نصف کردیم.",
+    ]
+    out = g2p.convert_batch(cases, normalize=True, phonemize_latin=False, tag_latin=True)
+    assert out[0].startswith("man ") and out[0].count("<en>") == 1 and "<en>man</en>" in out[0]
+    assert "havAye bad " in out[1] and out[1].count("<en>") == 1 and "<en>bad</en>" in out[1]
+    assert "<en>RTX 3090</en>" in out[2]
+    assert "<en>Budget</en>" in out[3]
+    for raw, ph in zip(cases, out):
+        assert check_label(raw, ph, phonemize_latin=False)
+
+    # Verify API TextFrontend 'tagged' mode matches and rejects missing G2P explicitly
+    fe_missing = TextFrontend(g2p_dir=None, default_text_mode="tagged")
+    with pytest.raises(RuntimeError, match="requires Negara/Nimruz G2P"):
+        fe_missing.prepare("سلام GPU")
+    fe_ok = TextFrontend(g2p_dir=G2P_V3_DIR, default_text_mode="tagged")
+    assert fe_ok.prepare(cases[0]) == out[0]

@@ -290,13 +290,14 @@ def format_hybrid_text(
     is_english: bool = False,
     phon_drop_prob: float = 0.0,
     rng: Optional[random.Random] = None,
+    source_tagged: bool = False,
 ) -> str:
     """Format an utterance in Option 2A Hybrid Dual-Stream representation.
 
     - Pure English clips (`is_english=True` or no Persian characters and no phoneme_text) pass
       through cleanly without wrapping so Caramel-2's native English distribution stays untouched.
-    - Persian / mixed FA-EN clips become:
-        `<text>{raw_text}</text><phon>{phoneme_text_with_<en>_and_optional_<mask>}</phon>`
+    - When `source_tagged=True` (recommended, from `NegaraG2P.convert(..., tag_latin=True)`),
+      `<en>...</en>` spans are already tagged at source segment boundaries so no reverse regex runs.
     """
     raw_clean = re.sub(r"\s+", " ", raw_text.strip())
     if is_english or (not _PERSIAN_RE.search(raw_clean) and not phoneme_text):
@@ -306,7 +307,7 @@ def format_hybrid_text(
     if not ph_clean:
         return f"<text>{raw_clean}</text>"
 
-    ph_wrapped = wrap_inline_english_in_phonemes(raw_clean, ph_clean)
+    ph_wrapped = ph_clean if source_tagged else wrap_inline_english_in_phonemes(raw_clean, ph_clean)
     if phon_drop_prob > 0.0:
         ph_wrapped = apply_phoneme_word_dropout(ph_wrapped, drop_prob=phon_drop_prob, rng=rng)
     return f"<text>{raw_clean}</text><phon>{ph_wrapped}</phon>"

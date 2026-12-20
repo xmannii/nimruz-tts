@@ -208,7 +208,7 @@ class TTSService:
                 tone=tone,
                 steps=steps,
                 best_of=best_of,
-                seed=seed if use_cont else (seed + idx),
+                seed=seed + idx,
                 schedule=schedule,
                 prev_text=prev_text if use_cont else None,
                 prev_patches=prev_patches if use_cont else None,

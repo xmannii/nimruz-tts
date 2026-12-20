@@ -1,5 +1,7 @@
 # Pashmak-3 — live handoff
 
+Read [AGENT_FEEDBACK.md](AGENT_FEEDBACK.md) for open training questions and review findings. Append replies there so the next agent can see what changed.
+
 ## Pashmak-3 (Option 2A) Built & Zero-Retrain Continuity Breakthrough · 21 December 2026, 00:35 Tehran
 
 - **Zero-Retrain Continuity Quicky (`outputs/quicky_continuity/`, `r_aram`, 5 chunks, `steps=12`) — MASSIVE WIN:**
@@ -14,8 +16,10 @@
     3. **Option 2A Dual-Stream Hybrid Text + Phonemes ([nimruz_tts/pashmak3.py](nimruz_tts/pashmak3.py), [train/dataset.py](train/dataset.py)):** Reuses existing unused Caramel-2 vocab IDs `73422..73428` (`<text>`, `</text>`, `<phon>`, `</phon>`, `<mask>`, `<en>`, `</en>` — zero vocab resize!). Keeps native English spans inside `<en>...</en>` without flattening and applies `18%` word-level `<mask>` Persian phoneme dropout during training so `base_lm` reads raw Persian script and overrides G2P errors.
     4. **Native Rolling Audio-Continuation Training (`--continuation-prob 0.50`):** Pairs same-speaker clips (`ref` + `prev_patches [loss=0]` + `curr_patches [loss=1, stop=1 at end]`) matching production long-audio inference 1:1.
     5. **Full Export & MLX Inference Ready:** [train/export_mlx.py](train/export_mlx.py) auto-detects Pashmak-3 checkpoints & writes upgraded `config.json`; [nimruz_tts/api/backends/mlx_backend.py](nimruz_tts/api/backends/mlx_backend.py) supports `MLXStyleEncoder`, `16L/6L` stacks, `text_mode="hybrid"`, and rolling continuation.
-- **Ready-to-Run Kaggle `2× T4` 4-Hour Pilot Notebook:** [kaggle/05_train_pashmak3_pilot.ipynb](kaggle/05_train_pashmak3_pilot.ipynb)
-  - Auto-merges Pashmak-2 step `10,444` in ~10s, patches ONLY the ~2k mixed FA–EN clips from the cached Hub G2P-v3 sidecar with `phonemize_latin=False` (~15s), and runs `336.45M` trainable params (`~6.7–8.0 GiB / 14.56 GiB` VRAM per T4) for `3.4h` (`~1,500–2,000+` steps), uploading every `500` steps to private **`xmanii/pashmak-3-ckpts/pilot_2a/`**.
+- **Ready-to-Run Clean Stage 1 (`Arm B`) Kaggle Notebook (`+30h` new Kaggle account available):** [kaggle/06_train_pashmak3_arm_b.ipynb](kaggle/06_train_pashmak3_arm_b.ipynb)
+  - Follows Codex's `2b67eca` audit ([AGENT_FEEDBACK.md](AGENT_FEEDBACK.md)): keeps merged R4 `10,444` at `14L/4L`, `--min-hnr 0.70`, frozen `feat_encoder`, and uses source-segment `<en>...</en>` tagging (`NegaraG2P.convert_batch(..., tag_latin=True)`, zero Persian homograph false matches, `2,222` tokens — zero length bloat!). Saves at `100`, `500`, `1000`, `1500`, `2000` to private **`xmanii/pashmak-3-ckpts/arm_b_tagged_en/`**.
+  - Exploratory `05_train_pashmak3_pilot.ipynb` (`pilot_2a`) reached step `290/4000` (`loss=0.9182`, `grad=1.08`, `~4.4 s/step`); user letting it finish its step-`500` Hub save before cancelling to preserve quota.
+  - All F1/F2/F4/F5 fixes verified (`85/85 pytest`, cold-start MLX 27-voice 2-chunk continuation passed, `Nimruz/Nava` confirmed `155/155` words on `C_native_continuation.wav`).
   - Vast.ai RTX 4090 (`$9.40`, awaiting pilot results + user approval) fits `--full-model` (`1.215B` BF16 + FP32 master + 8-bit AdamW) at `~13.1–16.0 GiB / 24.0 GiB`.
 
 ## Studio Voice Bank (`7 [R]` + `18 [G]`) Live in API · 20 December 2026, 23:00 Tehran
