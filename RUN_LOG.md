@@ -602,3 +602,32 @@ Built and locally verified (`57/57 pytest`, `50/50` targeted G2P checks, `bash -
   - Added `--init-from <ckpt>` (warm-start trainable weights at step 0 with fresh LR schedule; cleanly supports adding `--lora-feat-encoder` on top of `ckpt_step_010444.safetensors`).
   - Added `--min-hnr <float>` in `CaramelLatentDataset` / `train_caramel.py` for **Stage 2B Studio Polish Cooldown** (keeping English replay intact).
   - Fixed `coverage=True` multi-source scheduling so newly extracted `yodas2_sidon` / `cv22_sidon` shards are automatically covered with 5% English replay.
+
+### 2026-12-20 — `Nimruz G2P-v2` Local M4 MPS Training, Private HF Release & Live Audio A/B Proof (`12:40–13:02 Tehran`)
+
+- **Kaggle Notebook 1 Launched:** User started Kaggle Notebook 1 (~12 GPU hours left) to cook remaining Neyshekar + `yodas2_sidon` + `cv22_sidon` into `xmanii/nimruz-caramel2-latents`, while we trained `Nimruz G2P-v2` locally on Apple M4 MPS (`$0.00`, preserving the user's `$1.33` Modal credit untouched).
+- **Handcrafted Iranian Persian Gold Corpus (`data/g2p_v2_gold.py`):**
+  - Authored **`187` training pairs (`GOLD_TRAIN_PAIRS`)** + **`43` strictly held-out eval sentences (`GOLD_EVAL_PAIRS`)** spanning Persian ordinals (`یکم..بیستم`), homographs (`دورِ/دور`, `کره`, `ده`, `حس`, `شیر`, `سر`, `روش`, `مهر`, `سفر/صفر`), colloquial Teherani contractions (`فوق‌العاده‌ست`, `نمی‌شه`, `می‌خوام`, `خسته‌ام`, `انقدر`, `بهت`), Ezafe chains & single-Ezafe `-Aye/-iye` nouns, dates/months/clocks/currency, expressive interjections (`هی`, `وای`, `ایول`, `آخ`), and inline-English tech phrasing.
+  - Built strict `validate_gold_sets()` guard enforcing **100% Negara 28-char phoneme alphabet compliance** (`aAeiou bptsjChxdzrZSqfkglmnvy` — zero OOV `w`), **100% word-count parity**, zero train/eval overlap, and zero overlap with `eval/prompts_fa_50.jsonl`.
+  - Caught and fixed Negara alphabet OOV `w` (`dowre → dore`) plus 4 bonus R5 lexical fixes (`انقدر→enqadr`, `بهت خبر→behet`, `روش کار→ruS`, `کره تازه→kareye`) in [nimruz_tts/fa_pronunciation.py](nimruz_tts/fa_pronunciation.py) and [tests/test_pashmak25.py](tests/test_pashmak25.py).
+- **Zero-Leakage Dataset Build (`data/build_g2p_v2_data.py`, `outputs/g2p_v2_data/`, `4 min` on M4 MPS):**
+  - Mined balanced suspect-free R5 clauses from cached `rev 07f4e46` manifests (`Mana`, `Neyshekar`, `Nava`), excluding `140` sealed eval clauses and dropping `599` noisy alignments: **`train.jsonl = 13,619`** (`11,001` corpus clauses + `187×14 = 2,618` gold pairs), **`val.jsonl = 400`** real corpus clauses, **`val_gold.jsonl = 43`** held-out gold sentences.
+- **Local M4 MPS Fine-Tuning & Private Upload (`train/train_g2p_v2.py`, `weights/nimruz-g2p-v2/`, `8.3 min`, `$0.00`):**
+  - Fine-tuned `Reza2kn/negara-g2p-clean-v7.1` (`4 epochs`, `batch_size=32`, `lr=3e-4`, cosine schedule, `fp32` on MPS). Best checkpoint selected at **Epoch 2** (`best_corpus PER = 0.0091`, `best_gold PER = 0.0248`) and uploaded privately to **[xmanii/nimruz-g2p-v2](https://huggingface.co/xmanii/nimruz-g2p-v2)** (`rev 118e4641fc9f7cbf418b1154831a6eaad063e976`, `32.3 MB`).
+  - Wired `G2P_MODEL="xmanii/nimruz-g2p-v2"` as default in [scripts/train_pashmak25.sh](scripts/train_pashmak25.sh), rebuilt [kaggle/02_train_caramel2_fa.ipynb](kaggle/02_train_caramel2_fa.ipynb), and verified **`57/57 pytest` passing (`3.81s`)**.
+
+| Frontend Variant | Held-Out Gold Exact (`n=43`) | Held-Out Gold PER | Corpus Val PER (`n=400`) | Targeted Checks (`n=50`) |
+|---|---:|---:|---:|---:|
+| Stock Negara v7.1 (raw) | `10 / 43` (`23.3%`) | `4.08%` | `5.87%` | — |
+| Stock Negara v7.1 + R5 | `18 / 43` (`41.9%`) | `2.63%` | — | `50 / 50` |
+| **`Nimruz G2P-v2` (raw neural)** | **`21 / 43` (`48.8%`)** | **`2.48%`** | **`0.91%` (6.4× lower)** | — |
+| **`Nimruz G2P-v2` + R5** | **`22 / 43` (`51.2%`)** | **`2.17%`** | — | **`50 / 50`** |
+
+- **Live Zero-Retrain Audio A/B Verification on `ckpt_step_010444` ([pashmak2_10444_r4_vs_g2pv2.wav](outputs/pashmak2_10444_r4_vs_g2pv2.wav), `78.44s`, 48 kHz mono PCM24):**
+  - Rendered 6 paired clips (old R4 + stock Negara v7.1 vs new **`Nimruz G2P-v2` + R5**) on `ckpt_step_010444` (`mana_ref_01.wav`, `seed=42, steps=16, best_of=2`), listened directly to verify every clip, and deleted `outputs/tmp_r4_10444` (`-2.2 GB`). **6/6 fixed cleanly with zero TTS retraining:**
+    1. `num_01`: *بیست و شش مغازر* → **`بیست و ششم آذر`** (`9.12s`, `HNR 0.842`)
+    2. `ezafe_06`: *دورهٔ میدان* → **`دورِ میدان`** + **`خیلی دور نیست`** (`4.64s`, `HNR 0.836`)
+    3. `ezafe_08`: *گرمایه تابستان* → **`گرمای تابستان`** (`4.96s`, `HNR 0.832`)
+    4. `pause_06`: *دکم ذخیره* → **`دکمه ذخیره`** (`5.28s`, `HNR 0.811`)
+    5. `tone_excited_02`: *فوق‌العاده سه* → **`فوق‌العاده‌ست!`** (`4.96s`, `HNR 0.789`)
+    6. `tone_shout_01`: *هیه* → **`هی! صدام رو می‌شنوی؟`** (`5.76s`, `HNR 0.824`)

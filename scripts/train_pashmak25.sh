@@ -22,7 +22,7 @@ DATASET_REPO="${DATASET_REPO:-xmanii/nimruz-caramel2-latents}"
 INIT_REPO="${INIT_REPO:-xmanii/pashmak-2-r4-overnight}"
 INIT_CKPT="${INIT_CKPT:-checkpoints/ckpt_step_010444.safetensors}"
 OUT_REPO="${OUT_REPO:-xmanii/pashmak-25-ckpts}"
-G2P_MODEL="${G2P_MODEL:-Reza2kn/negara-g2p-clean-v7.1}"   # Swap to xmanii/nimruz-g2p-v2 once trained
+G2P_MODEL="${G2P_MODEL:-xmanii/nimruz-g2p-v2}"
 
 STAGE2A_STEPS="${STAGE2A_STEPS:-10000}"
 STAGE2B_STEPS="${STAGE2B_STEPS:-2500}"

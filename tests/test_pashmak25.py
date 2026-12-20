@@ -18,8 +18,8 @@ def test_r5_pronunciation_rules() -> None:
     assert contextual(["ده", "دقیقه"], 0, "deh") == "dah"
     assert contextual(["این", "ده", "کوچک"], 1, "deh") == "deh"
     assert contextual(["حس", "می‌کنم"], 0, "has") == "hes"
-    assert contextual(["دور", "هم"], 0, "dure") == "dowre"
-    assert contextual(["دورِ", "میدان"], 0, "doreye") == "dowre"
+    assert contextual(["دور", "هم"], 0, "dure") == "dore"
+    assert contextual(["دورِ", "میدان"], 0, "doreye") == "dore"
     assert contextual(["دکمه", "ذخیره"], 0, "dokme") == "dokmeye"
     assert contextual(["گرمایِ", "تابستان"], 0, "garmAyeye") == "garmAye"
     assert contextual(["ششم", "آذر"], 0, "SeSme") == "SeSome"
@@ -39,7 +39,7 @@ def test_r5_negara_end_to_end_fixes() -> None:
     ], normalize=True, phonemize_latin=True)
     assert "dah daqiqe" in outs[0]
     assert "hes mikonam" in outs[1]
-    assert outs[2].startswith("dowre meydAn") and "dur nist" in outs[2]
+    assert outs[2].startswith("dore meydAn") and "dur nist" in outs[2]
     assert outs[3].startswith("foqolAdest!")
     assert outs[4].startswith("hey! sedAm")
     assert "SeSome Azar" in outs[5]

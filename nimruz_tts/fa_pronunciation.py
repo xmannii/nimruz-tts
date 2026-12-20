@@ -83,6 +83,8 @@ REPAIRS = {
     ("دسامبر", "desAmbore"): "desAmbre", ("دسامبر", "desAmbor"): "desAmbr",
     ("هی", "heyye"): "hey",
     ("وای", "vAye"): "vAy",
+    ("انقدر", "angadr"): "enqadr",
+    ("انقدر", "anqadr"): "enqadr",
 }
 
 
@@ -121,15 +123,17 @@ def contextual(words, i, phone):
     if w == "حس" and phone == "has" and after in _HES_AFTER:
         return "hes"
     if w in {"دور", "دورِ"}:
-        if after == "هم" and phone in {"dure", "dore", "doreye"}:
-            return "dowre"
-        if w == "دورِ" and phone in {"dore", "doreye", "dure"}:
-            return "dowre"
+        if after == "هم" and phone in {"dure", "doreye"}:
+            return "dore"
+        if w == "دورِ" and phone in {"doreye", "dure"}:
+            return "dore"
     if w == "دکمه" and phone == "dokme" and after and after not in {"را", "رو", "و", "به", "از", "در", "است", "بود"}:
         return "dokmeye"
     if w == "بهت" and phone == "boht":
-        if after in {"نشون", "سود", "گفتم", "می‌گم", "میگم", "زنگ", "قول", "بگم", "کمک", "بدم", "بده", "دادم"}:
+        if after in {"نشون", "سود", "گفتم", "می‌گم", "میگم", "زنگ", "قول", "بگم", "کمک", "بدم", "بده", "دادم", "خبر"}:
             return "behet"
+    if w == "روش" and phone == "raveS" and after == "کار":
+        return "ruS"
     if w.endswith("‌ها") and phone.endswith("hAhA"):
         return phone[:-2]
     if w == "بیان" and before in {"می‌تونن", "میتونن", "باید", "نمی‌تونن"} and after not in {"کنن", "کنند", "کردن", "کنیم", "کنه"}:
@@ -144,7 +148,7 @@ def contextual(words, i, phone):
         return "alam"
     if w == "کره" and after in {"زمین", "شمالی", "جنوبی", "مریخ", "ماه"}:
         return "koreye"
-    if w == "کره" and after in {"بادام", "بادام‌زمینی", "حیوانی", "گیاهی", "محلی"}:
+    if w == "کره" and after in {"بادام", "بادام‌زمینی", "حیوانی", "گیاهی", "محلی", "تازه"}:
         return "kareye"
     if w == "گل" and words[i+1:i+3] == ["و", "لای"]:
         return "gel"
