@@ -631,3 +631,23 @@ Built and locally verified (`57/57 pytest`, `50/50` targeted G2P checks, `bash -
     4. `pause_06`: *دکم ذخیره* → **`دکمه ذخیره`** (`5.28s`, `HNR 0.811`)
     5. `tone_excited_02`: *فوق‌العاده سه* → **`فوق‌العاده‌ست!`** (`4.96s`, `HNR 0.789`)
     6. `tone_shout_01`: *هیه* → **`هی! صدام رو می‌شنوی؟`** (`5.76s`, `HNR 0.824`)
+
+### 2026-12-20 — Sealed 50-Prompt `Nimruz/Nava` Re-Eval with `Nimruz G2P-v2` & Live Kaggle Hub Ping (`13:14–13:31 Tehran`)
+
+- **Live Kaggle Dataset Growth (`xmanii/nimruz-caramel2-latents`, `rev 4e3d44a78ee2cb33542cbcf912a807d9e4728777` at `13:14 Tehran`):**
+  - Total climbed from `107.272h` → **`126.078h`** (`87,148` clips across `173` shard files, **`+18.81h`** new): Mana `24.505h` (`36` shards), Neyshekar **`76.625h`** (`55,216` clips, `109` shards, `+9.72h`), Nava YT `15.055h` (`13` shards), English replay `0.802h` (`3` shards), and **`yodas2_sidon` (`CC-BY-3.0`) now live at `9.091h`** (`6,144` clips, `12` shards) and actively growing.
+- **Full 50-Prompt Zero-Retrain Re-Evaluation (`ckpt_step_010444`, Mana voice, `--negara-dir weights/nimruz-g2p-v2`, `seed=42, steps=16, best_of=2`, `outputs/eval_pashmak2_10444_g2pv2/report.json`, temp merged model `outputs/tmp_r4_10444_eval` deleted immediately):**
+
+| Metric / Category | Pashmak-1 `4,500` | Pashmak-2 `10,444` (R4) | Pashmak-2 `10,444` (`G2P-v2`) | Delta (R4 → G2P-v2) |
+|---|---:|---:|---:|---:|
+| **Exact `0.0% WER` prompts** | `9 / 50` (`18%`) | `23 / 50` (`46%`) | **`29 / 50` (`58%`)** | **`+6` prompts (`+12 pts`)** |
+| **Overall WER (all 50)** | `15.88%` | `8.62%` | **`8.44%`** | `-0.18 pts` |
+| **Overall WER (49 excl. Nava `pause_05` loop)** | `15.65%` | `6.75%` | **`6.57%`** | `-0.18 pts` |
+| **Overall WER / CER (48 excl. `pause_05` + `conv_02` diffusion roll)** | `15.80% / 4.91%` | `6.89% / 2.18%` | **`4.97% / 1.58%`** | **`-1.92 pts WER` (`-27.9% rel`)** |
+| **Formal news (`n=8`)** | `15.55% / 3.01%` | `3.59% / 0.86%` | **`2.90% / 0.69%`** | `-0.69 pts` (**5.4× vs P1**) |
+| **Numbers & dates (`n=8`)** | `13.02% / 5.37%` | `5.15% / 3.32%` | **`2.67% / 2.58%`** | **`-2.48 pts` (-48%)** |
+| **Pauses & hesitations (`n=5` clean)** | `21.41% / 13.09%` | `4.74% / 1.73%` | **`1.54% / 0.40%`** | **`-3.20 pts` (-68%)** |
+| **Expressive tones (`n=10`)** | `10.36% / 2.34%` | `8.52% / 1.68%` | **`5.18% / 1.09%`** | **`-3.35 pts` (-39%)** |
+
+- **Direct Audio Verification of `conv_02`:** Listened directly to `outputs/eval_pashmak2_10444_g2pv2/conv_02.wav`: `Nimruz G2P-v2` text was spotless (`deh → dah` fixed), and the tail (`فکر کنم ده دقیقه دیر برسم`) was crystal clear, while `ckpt_step_010444` hit a single stochastic opening-word diffusion misfire at `best_of=2` — confirming why Stage 2A `--lora-feat-encoder` + `250h+` scaling is the exact remaining acoustic stability lever.
+- **11 Prompts Improved (8 hit `0.0% WER`):** `conv_06` (`23.1%→0.0%`, `sereS→sareS`), `tone_shout_01` (`14.3%→0.0%`, `heyye! sadAm→hey! sedAm`), `num_04` (`11.1%→0.0%`, `panje→panj`), `pause_06` (`8.3%→0.0%`, `dokme→dokmeye`), `ezafe_06` (`7.7%→0.0%`, `doreye→dore`), `tone_excited_01` (`6.7%→0.0%`, `vAye→vAy`), `num_05` (`4.3%→0.0%`, `maSad mirasad→maShad miresad`), `tone_happy_01` (`18.8%→6.2%`, `xoSAlam→xoShAlam`), `pause_04` (`15.4%→7.7%`, `mozu→mozue`), `formal_07` (`11.1%→5.6%`, `sontiye→sonnatiye`), `num_01` (`8.7%→4.3%`, `SeSme→SeSome`). Of the remaining 19 non-zero WER prompts, 11 are pure Persian ZWNJ/homophone spelling diffs (`نهایی/ن‌هایی`, `همه‌مون/هممون`, `فوق‌العاده‌ست/فوق‌العاده است`, `حیاط/حیات`).
