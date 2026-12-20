@@ -73,7 +73,9 @@ def cosine_lr(step: int, warmup: int, total: int, peak_lr: float, min_lr: float)
     return min_lr + 0.5 * (peak_lr - min_lr) * (1.0 + math.cos(math.pi * progress))
 
 
-def push_ckpt_to_hub(repo_id: str, ckpt_path: Path, state_path: Path, token: str | None) -> None:
+def push_ckpt_to_hub(
+    repo_id: str, ckpt_path: Path, state_path: Path, token: str | None, hub_prefix: str = "checkpoints"
+) -> None:
     from huggingface_hub import HfApi
 
     api = HfApi(token=token)
@@ -81,10 +83,11 @@ def push_ckpt_to_hub(repo_id: str, ckpt_path: Path, state_path: Path, token: str
     if not api.model_info(repo_id).private:
         raise PermissionError("Refusing to publish private checkpoints to a public model")
     from huggingface_hub import CommitOperationAdd
-    api.create_commit(repo_id=repo_id, commit_message=f"Save {ckpt_path.stem}",
-                      operations=[CommitOperationAdd(path_in_repo=f"checkpoints/{f.name}",
+    prefix = hub_prefix.strip("/") or "checkpoints"
+    api.create_commit(repo_id=repo_id, commit_message=f"Save {prefix}/{ckpt_path.stem}",
+                      operations=[CommitOperationAdd(path_in_repo=f"{prefix}/{f.name}",
                                                      path_or_fileobj=str(f)) for f in (ckpt_path, state_path)])
-    print(f"[hub] Uploaded {ckpt_path.name} to {repo_id}", flush=True)
+    print(f"[hub] Uploaded {prefix}/{ckpt_path.name} to {repo_id}", flush=True)
 
 
 @torch.no_grad()
@@ -169,6 +172,7 @@ def main() -> None:
         help="Optional max share per speaker in coverage passes (e.g. 0.15 to prevent single-speaker Mana dominance in Stage 2B)",
     )
     parser.add_argument("--push-to-hub", type=str, default="", help="Private HF model repo for checkpoint backup")
+    parser.add_argument("--hub-prefix", type=str, default="checkpoints", help="Subfolder inside --push-to-hub repo")
     parser.add_argument("--max-hours", type=float, default=11.0, help="Graceful stop before Kaggle 12h timeout")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--require-full-mix", action="store_true",
@@ -384,6 +388,7 @@ def main() -> None:
                     "max_steps": args.max_steps,
                     "lora_r": args.lora_r,
                     "lora_alpha": args.lora_alpha,
+                    "full_model": args.full_model,
                     "full_base_lm": args.full_base_lm,
                     "lora_feat_encoder": args.lora_feat_encoder,
                     "text_mode": args.text_mode,
@@ -397,7 +402,7 @@ def main() -> None:
         if args.push_to_hub:
             for attempt in range(4):
                 try:
-                    push_ckpt_to_hub(args.push_to_hub, ckpt_path, state_path, token)
+                    push_ckpt_to_hub(args.push_to_hub, ckpt_path, state_path, token, hub_prefix=args.hub_prefix)
                     break
                 except Exception as exc:
                     status = getattr(getattr(exc, "response", None), "status_code", None)

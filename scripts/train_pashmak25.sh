@@ -59,6 +59,7 @@ python -m data.phonemize_manifests \
   --out "${PHONEME_MAP}" \
   --phonemize-latin \
   --quarantine-fraction 0.02 \
+  --push-to-hub "${DATASET_REPO}" \
   --device cuda \
   --batch-size 128
 
@@ -89,7 +90,8 @@ if [[ "${MODE}" == "pilot" ]]; then
     --grad-checkpoint \
     --use-8bit-adam \
     --save-every 500 \
-    --push-to-hub "${OUT_REPO}"
+    --push-to-hub "${OUT_REPO}" \
+    --hub-prefix "pilot_full"
 
   echo "=== 4B. Controlled 1,000-step Pilot: HYBRID (--full-base-lm + --lora-feat-encoder) ==="
   python -m train.train_caramel \
@@ -117,7 +119,8 @@ if [[ "${MODE}" == "pilot" ]]; then
     --grad-checkpoint \
     --use-8bit-adam \
     --save-every 500 \
-    --push-to-hub "${OUT_REPO}"
+    --push-to-hub "${OUT_REPO}" \
+    --hub-prefix "pilot_hybrid"
 
   echo "=== Pilot complete! Compare pilot_full_1k vs pilot_hybrid_1k before launching MODE=full ==="
   exit 0
@@ -149,9 +152,10 @@ python -m train.train_caramel \
   --grad-checkpoint \
   --use-8bit-adam \
   --save-every 1000 \
-  --push-to-hub "${OUT_REPO}"
+  --push-to-hub "${OUT_REPO}" \
+  --hub-prefix "stage2a"
 
-LATEST_2A=$(ls -1 "${OUT_2A}/checkpoints"/ckpt_step_*.safetensors | sort | tail -n 1)
+LATEST_2A=$(ls -1 "${OUT_2A}"/ckpt_step_*.safetensors | sort | tail -n 1)
 echo "=== 5. Stage 2B: Speaker-Balanced Studio Polish Cooldown (--min-hnr ${STUDIO_MIN_HNR}, --max-speaker-share ${STUDIO_MAX_SPK_SHARE}) ==="
 python -m train.train_caramel \
   --weights-dir "${WEIGHTS_DIR}" \
@@ -178,6 +182,7 @@ python -m train.train_caramel \
   --grad-checkpoint \
   --use-8bit-adam \
   --save-every 500 \
-  --push-to-hub "${OUT_REPO}"
+  --push-to-hub "${OUT_REPO}" \
+  --hub-prefix "stage2b"
 
 echo "=== Pashmak-2.5 Stage 2A + 2B complete! Checkpoints backed up in private repo ${OUT_REPO} ==="
