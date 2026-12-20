@@ -91,6 +91,8 @@ def main() -> None:
     parser.add_argument("--push-to-hub", type=str, default="", help="Optional HF dataset repo to upload sidecar JSONL")
     parser.add_argument("--quarantine-fraction", type=float, default=0.0,
                         help="Exclude up to this share of suspect labels instead of failing (default strict)")
+    parser.add_argument("--phonemize-latin", action="store_true",
+                        help="Convert inline Latin/English spans inside Persian sentences into collision-free Negara phonemes")
     args = parser.parse_args()
     if not 0 <= args.quarantine_fraction <= 1:
         parser.error("quarantine-fraction must be in [0,1]")
@@ -138,7 +140,9 @@ def main() -> None:
                 chunk = todo[start : start + chunk_size]
                 cids = [c[0] for c in chunk]
                 txts = [c[1] for c in chunk]
-                phones = g2p.convert_batch(txts, normalize=True, batch_size=args.batch_size)
+                phones = g2p.convert_batch(
+                    txts, normalize=True, batch_size=args.batch_size, phonemize_latin=args.phonemize_latin
+                )
                 for cid, ph in zip(cids, phones, strict=True):
                     existing[cid] = ph
                     rec = {"id": cid, "text_hash": input_hash[cid], "text_phoneme": ph}

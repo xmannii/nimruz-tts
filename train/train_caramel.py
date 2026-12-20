@@ -29,6 +29,7 @@ from torch.utils.data.distributed import DistributedSampler
 
 from nimruz_tts.lora import (
     apply_caramel_hybrid_lora,
+    apply_init_checkpoint,
     extract_trainable_state_dict,
     load_trainable_state_dict,
 )
@@ -120,6 +121,7 @@ def main() -> None:
     parser.add_argument("--lora-alpha", type=float, default=64.0)
     parser.add_argument("--lora-dropout", type=float, default=0.05)
     parser.add_argument("--full-base-lm", action="store_true", help="Full fine-tune 14L base_lm instead of LoRA on base_lm")
+    parser.add_argument("--full-model", action="store_true", help="Unfreeze all 1.1B parameters (base_lm + residual_lm + LocDiT + feat_encoder; RTX 4090 BF16)")
     parser.add_argument("--lora-feat-encoder", action="store_true", help="Also attach LoRA to PatchEncoder (feat_encoder)")
     parser.add_argument("--embed-lr-mult", type=float, default=1.0, help="LR multiplier for base_lm.embed_tokens")
     parser.add_argument("--text-mode", choices=("persian", "phoneme"), default="persian")
@@ -130,6 +132,9 @@ def main() -> None:
     parser.add_argument("--warmup-steps", type=int, default=150)
     parser.add_argument("--lr", type=float, default=1.2e-4)
     parser.add_argument("--min-lr", type=float, default=1.5e-5)
+    parser.add_argument("--base-lm-lr", type=float, default=None, help="Optional differential LR for base_lm (e.g. 5e-6 in --full-model)")
+    parser.add_argument("--acoustic-lr", type=float, default=None, help="Optional differential LR for residual_lm + LocDiT (e.g. 1e-5 in --full-model)")
+    parser.add_argument("--feat-enc-lr", type=float, default=None, help="Optional differential LR for feat_encoder (e.g. 5e-6 in --full-model)")
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--max-grad-norm", type=float, default=1.0)
     parser.add_argument("--stop-loss-weight", type=float, default=1.0)
@@ -149,7 +154,19 @@ def main() -> None:
         "--min-hnr",
         type=float,
         default=0.0,
-        help="Optional minimum HNR filter for Persian clips (e.g. 0.65 for Stage-2B Studio Polish Cooldown)",
+        help="Optional minimum HNR filter for Persian clips (e.g. 0.72 for Stage-2B Studio Polish Cooldown)",
+    )
+    parser.add_argument(
+        "--exclude-sources",
+        type=str,
+        default="",
+        help="Optional comma-separated source names to exclude (e.g. 'yodas2_sidon')",
+    )
+    parser.add_argument(
+        "--max-speaker-share",
+        type=float,
+        default=0.0,
+        help="Optional max share per speaker in coverage passes (e.g. 0.15 to prevent single-speaker Mana dominance in Stage 2B)",
     )
     parser.add_argument("--push-to-hub", type=str, default="", help="Private HF model repo for checkpoint backup")
     parser.add_argument("--max-hours", type=float, default=11.0, help="Graceful stop before Kaggle 12h timeout")
@@ -198,6 +215,7 @@ def main() -> None:
         trainable_dtype=trainable_dtype,
         full_base_lm=args.full_base_lm,
         lora_feat_encoder=args.lora_feat_encoder,
+        full_model=args.full_model,
     )
     if args.grad_checkpoint:
         model.set_gradient_checkpointing(True)
@@ -205,11 +223,19 @@ def main() -> None:
     start_step = 0
     best_step, best_loss = None, None
     if args.init_from is not None:
-        loaded = load_trainable_state_dict(model, load_file(str(args.init_from)))
-        if loaded == 0:
+        direct_loaded, lora_merged = apply_init_checkpoint(
+            model,
+            load_file(str(args.init_from)),
+            lora_r=args.lora_r,
+            lora_alpha=args.lora_alpha,
+        )
+        if direct_loaded + lora_merged == 0:
             raise ValueError(f"Loaded 0 matching trainable tensors from --init-from {args.init_from}")
         if is_main:
-            print(f"Warm-started {loaded} trainable tensors from {args.init_from} (fresh step=0 schedule)", flush=True)
+            print(
+                f"Warm-started from {args.init_from} ({direct_loaded} direct tensors, {lora_merged} auto-merged LoRA layers; fresh step=0 schedule)",
+                flush=True,
+            )
     elif args.resume is not None:
         if args.run_id:
             meta = json.loads(args.resume.with_suffix(".json").read_text())
@@ -234,18 +260,42 @@ def main() -> None:
         model = DDP(model, device_ids=[local_rank] if device.type == "cuda" else None, find_unused_parameters=False,
                     gradient_as_bucket_view=True)
 
-    embed_params = [
-        p for n, p in model.named_parameters() if p.requires_grad and "base_lm.embed_tokens" in n
-    ]
-    other_params = [
-        p for n, p in model.named_parameters() if p.requires_grad and "base_lm.embed_tokens" not in n
-    ]
-    trainable_params = embed_params + other_params
-    param_groups = [{"params": other_params, "lr": args.lr, "lr_mult": 1.0}]
-    if embed_params:
-        param_groups.append(
-            {"params": embed_params, "lr": args.lr * args.embed_lr_mult, "lr_mult": args.embed_lr_mult}
-        )
+    # Build parameter groups with optional differential learning rates per submodule
+    base_lr_mult = (args.base_lm_lr / args.lr) if args.base_lm_lr is not None else 1.0
+    acoustic_lr_mult = (args.acoustic_lr / args.lr) if args.acoustic_lr is not None else 1.0
+    feat_lr_mult = (args.feat_enc_lr / args.lr) if args.feat_enc_lr is not None else 1.0
+
+    groups_by_bucket: dict[str, tuple[float, list]] = {
+        "embed": (base_lr_mult * args.embed_lr_mult, []),
+        "base_lm": (base_lr_mult, []),
+        "feat_encoder": (feat_lr_mult, []),
+        "acoustic": (acoustic_lr_mult, []),
+        "other": (1.0, []),
+    }
+    for n, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        clean = n.removeprefix("module.")
+        if "base_lm.embed_tokens" in clean:
+            groups_by_bucket["embed"][1].append(p)
+        elif clean.startswith("base_lm."):
+            groups_by_bucket["base_lm"][1].append(p)
+        elif clean.startswith("feat_encoder."):
+            groups_by_bucket["feat_encoder"][1].append(p)
+        elif clean.startswith("residual_lm.") or clean.startswith("estimator."):
+            groups_by_bucket["acoustic"][1].append(p)
+        else:
+            groups_by_bucket["other"][1].append(p)
+
+    trainable_params = []
+    param_groups = []
+    for bucket, (mult, plist) in groups_by_bucket.items():
+        if plist:
+            trainable_params.extend(plist)
+            param_groups.append({"params": plist, "lr": args.lr * mult, "lr_mult": mult, "group_name": bucket})
+    if is_main:
+        summary_lr = {g["group_name"]: f"{g['lr']:.2e} ({sum(p.numel() for p in g['params'])/1e6:.1f}M)" for g in param_groups}
+        print(f"Optimizer LR groups: {summary_lr}", flush=True)
     optimizer = build_optimizer(param_groups, lr=args.lr, weight_decay=args.weight_decay, use_8bit=args.use_8bit_adam)
     if args.health_steps and args.use_8bit_adam and isinstance(optimizer, torch.optim.AdamW):
         raise RuntimeError("8-bit AdamW unavailable. Stopping before allocating full optimizer state.")
@@ -264,6 +314,8 @@ def main() -> None:
         phoneme_map_path=args.phoneme_map,
         validation_per_source=args.validation_per_source, coverage=args.coverage,
         min_hnr=args.min_hnr,
+        exclude_sources=[s.strip() for s in args.exclude_sources.split(",") if s.strip()],
+        max_speaker_share=args.max_speaker_share,
     )
     sampler = None
     if world_size > 1:

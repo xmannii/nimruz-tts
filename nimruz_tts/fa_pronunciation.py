@@ -85,6 +85,24 @@ REPAIRS = {
     ("وای", "vAye"): "vAy",
     ("انقدر", "angadr"): "enqadr",
     ("انقدر", "anqadr"): "enqadr",
+    # R6 Iranian Persian general lexical & morphological repairs
+    ("آشنا", "AshenA"): "ASnA", ("آشنا", "ASenA"): "ASnA",
+    ("بدون", "beduneye"): "bedune",
+    ("کیلوهرتز", "kilohartze"): "kilohertze", ("کیلوهرتز", "kilohartz"): "kilohertz",
+    ("کیلوهرتز", "kiluharetz"): "kilohertz", ("کیلوهرتز", "kiluharetze"): "kilohertze",
+    ("کیلوهرتز", "kiluhartze"): "kilohertze", ("کیلوهرتز", "kiluhartz"): "kilohertz",
+    ("هرتز", "hartz"): "hertz", ("هرتز", "hartze"): "hertze",
+    ("به‌طور", "beture"): "betore", ("بطور", "beture"): "betore",
+    ("می‌رسد", "mirasad"): "miresad",
+    ("خوشحال", "xoSAl"): "xoShAl", ("خوشحالم", "xoSAlam"): "xoShAlam", ("خوشحالی", "xoSAli"): "xoShAli",
+    ("محصولات", "mahasulAt"): "mahsulAt", ("محصولات", "mahasulAte"): "mahsulAte",
+    ("فناوری", "fanavari"): "fanAvari", ("فناوری", "fanavariye"): "fanAvariye",
+    ("مهلت", "mohellat"): "mohlat", ("مهلت", "mohellate"): "mohlate",
+    ("ثبت‌نام", "sabtnAm"): "sabtenAm", ("ثبت‌نام", "sabtnAme"): "sabtenAme",
+    ("تایید", "tayid"): "tAyid", ("تایید", "tayide"): "tAyide", ("تأیید", "tayid"): "tAyid",
+    ("رستوران", "restorAn"): "resturAn", ("دانلود", "dAnlud"): "dAnlod",
+    ("خودش", "xodaS"): "xodeS",
+    ("همهی", "hamhi"): "hameye", ("همهی", "hamei"): "hameye",
 }
 
 
@@ -154,6 +172,11 @@ def contextual(words, i, phone):
         return "gel"
     if w == "گل" and after in {"رز", "لاله", "سرخ", "نرگس", "یاس"}:
         return "gole"
+    if w == "کی" and phone == "ki" and after in {
+        "میاد", "می‌آد", "میای", "می‌آی", "بیای", "بیاد", "میره", "می‌ره", "می‌رسی", "میرسی",
+        "شروع", "تموم", "تمام", "برمی‌گردی", "برمیگردی", "برگشتی", "آماده", "باز", "بسته",
+    }:
+        return "key"
     if w == "مرد" and before in {"دیروز", "ناگهان", "دیشب"} and not after:
         return "mord"
     return VERBS.get(w, REPAIRS.get((w, phone), phone))

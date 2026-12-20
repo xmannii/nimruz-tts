@@ -18,7 +18,7 @@ import random
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 import torch
 from tokenizers import Tokenizer
@@ -115,7 +115,7 @@ def speaker_key(row: dict) -> Optional[Tuple[str, str]]:
     can be video or shard IDs and cannot safely be used as voice identities.
     """
     source = row["source"]
-    if source not in {"mana", "neyshekar", "caramel2_replay", "local"}:
+    if source not in {"mana", "neyshekar", "cv22_sidon", "caramel2_replay", "local"}:
         return None
     speaker = str(row.get("speaker") or "").strip()
     label = speaker.removeprefix(f"{source}:").strip().lower()
@@ -123,17 +123,38 @@ def speaker_key(row: dict) -> Optional[Tuple[str, str]]:
         return None
     if source != "mana" and label == f"{source}_spk0":
         return None
+    if source == "cv22_sidon" and not (len(label) >= 32 and all(c in "0123456789abcdef" for c in label)):
+        return None
     return source, speaker
 
 
-def coverage_schedule(items, total, seed):
-    """Shuffle every Persian clip once per pass. Interleave one replay per 20 draws."""
+def coverage_schedule(items, total, seed, max_speaker_share: float = 0.0):
+    """Shuffle Persian clips once per pass (optionally capping single-speaker dominance). Interleave 5% English replay."""
     rng = random.Random(seed)
     fa, en = [], []
     for idx, row in enumerate(items):
         (en if row["source"] == "caramel2_replay" else fa).append(idx)
     if not fa or not en:
         raise ValueError("Coverage sampler needs both Persian and English clips")
+
+    if 0.0 < max_speaker_share < 1.0:
+        by_spk: Dict[str, List[int]] = defaultdict(list)
+        for idx in fa:
+            k = speaker_key(items[idx])
+            by_spk[f"{k[0]}:{k[1]}" if k is not None else f"__solo_{idx}"].append(idx)
+        # Iteratively cap any dominant speaker (e.g. single-speaker Mana in Stage 2B)
+        non_dom = sum(len(v) for v in by_spk.values())
+        cap = max(1, int(round(max_speaker_share * non_dom)))
+        balanced: List[int] = []
+        for spk_ids in by_spk.values():
+            if len(spk_ids) > cap:
+                spk_copy = list(spk_ids)
+                rng.shuffle(spk_copy)
+                balanced.extend(spk_copy[:cap])
+            else:
+                balanced.extend(spk_ids)
+        if balanced:
+            fa = balanced
 
     def cycle(pool):
         while True:
@@ -192,6 +213,8 @@ class CaramelLatentDataset(Dataset):
         validation_per_source: int = 0,
         coverage: bool = False,
         min_hnr: float = 0.0,
+        exclude_sources: Optional[Iterable[str]] = None,
+        max_speaker_share: float = 0.0,
     ):
         if text_mode not in ("persian", "phoneme"):
             raise ValueError(f"Unsupported text_mode={text_mode!r}; expected 'persian' or 'phoneme'.")
@@ -242,9 +265,12 @@ class CaramelLatentDataset(Dataset):
         if not shard_files:
             raise FileNotFoundError(f"No shard_*.pt files found in {self.data_dir}")
 
+        excluded_sources = {s.strip() for s in (exclude_sources or ()) if s and s.strip()}
         for sf_path in shard_files:
             rows = torch.load(sf_path, map_location="cpu", weights_only=False)
             for row in rows:
+                if excluded_sources and row.get("source") in excluded_sources:
+                    continue
                 if excluded and row["id"] in excluded:
                     from data.phonemize_manifests import fingerprint
                     if row.get("lang") == "en" or hashes[row["id"]] != fingerprint(row["text"].strip()):
@@ -297,8 +323,12 @@ class CaramelLatentDataset(Dataset):
         if self.full_mix:
             # Each rank gets the same plan. Only augmentation uses the rank-specific seed.
             size = schedule_size if schedule_size is not None else len(self.items)
-            schedule = coverage_schedule if coverage else mixed_indices
-            self.index_map = schedule(self.items, size, schedule_seed)[skip_rows:]
+            if coverage:
+                self.index_map = coverage_schedule(
+                    self.items, size, schedule_seed, max_speaker_share=max_speaker_share
+                )[skip_rows:]
+            else:
+                self.index_map = mixed_indices(self.items, size, schedule_seed)[skip_rows:]
             return
 
         # Small pilots and local smoke tests can run on a subset of sources.
@@ -318,12 +348,24 @@ class CaramelLatentDataset(Dataset):
         pool = self.by_speaker[key]
         if len(pool) <= (2 if spliced_idx is not None else 1):
             return None
-        # The reference must not contain either half of the training target.
-        for _ in range(5):
+        rec_a = str(self.items[idx].get("recording_id") or "").strip()
+        rec_b = str(self.items[spliced_idx].get("recording_id") or "").strip() if spliced_idx is not None else ""
+
+        def _valid(cand: int) -> bool:
+            if cand == idx or cand == spliced_idx:
+                return False
+            crec = str(self.items[cand].get("recording_id") or "").strip()
+            if crec and (crec == rec_a or (rec_b and crec == rec_b)):
+                return False
+            return True
+
+        # The reference must not contain either half of the training target or share a recording segment.
+        for _ in range(8):
             cand = self.rng.choice(pool)
-            if cand != idx and cand != spliced_idx:
+            if _valid(cand):
                 return cand
-        return self.rng.choice([i for i in pool if i != idx and i != spliced_idx])
+        cands = [i for i in pool if _valid(i)]
+        return self.rng.choice(cands) if cands else None
 
     def _resolve_text(self, item: dict) -> str:
         if self.text_mode == "phoneme":

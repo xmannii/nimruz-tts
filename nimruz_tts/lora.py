@@ -98,12 +98,31 @@ def apply_caramel_hybrid_lora(
     trainable_dtype: torch.dtype | None = None,
     full_base_lm: bool = False,
     lora_feat_encoder: bool = False,
+    full_model: bool = False,
 ) -> Dict[str, int]:
-    """Freeze base weights, attach LoRA (or full-FT base_lm), and unfreeze key heads/embeddings.
+    """Freeze base weights, attach LoRA (or full-FT base_lm / full 1.1B model), and unfreeze key heads/embeddings.
 
     Set `trainable_dtype=torch.float32` when training with FP16 GradScaler (e.g. Kaggle T4)
     or for FP32 master weights under BF16 autocast (e.g. RTX 4090).
     """
+    if full_model:
+        if trainable_dtype is not None:
+            model.to(dtype=trainable_dtype)
+        for p in model.parameters():
+            p.requires_grad_(True)
+        total = sum(p.numel() for p in model.parameters())
+        return {
+            "full_model": 1,
+            "full_base_lm": 1,
+            "lora_layers_base_lm": 0,
+            "lora_layers_residual_lm": 0,
+            "lora_layers_dit": 0,
+            "lora_layers_feat_encoder": 0,
+            "lora_layers_total": 0,
+            "trainable_params": total,
+            "total_params": total,
+        }
+
     for p in model.parameters():
         p.requires_grad_(False)
 
@@ -143,6 +162,7 @@ def apply_caramel_hybrid_lora(
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     total = sum(p.numel() for p in model.parameters())
     return {
+        "full_model": 0,
         "full_base_lm": int(full_base_lm),
         "lora_layers_base_lm": n_base,
         "lora_layers_residual_lm": n_res,
@@ -175,6 +195,53 @@ def load_trainable_state_dict(model: nn.Module, state: Dict[str, torch.Tensor]) 
             p.copy_(tensor.to(device=p.device, dtype=p.dtype))
             loaded += 1
     return loaded
+
+
+@torch.no_grad()
+def apply_init_checkpoint(
+    model: nn.Module,
+    state: Dict[str, torch.Tensor],
+    lora_r: int = 64,
+    lora_alpha: float = 64.0,
+) -> Tuple[int, int]:
+    """Warm-start `model` from a prior checkpoint, auto-merging LoRA pairs into plain Linear weights when upgrading to `--full-model`.
+
+    Returns `(direct_loaded, lora_merged)`.
+    """
+    named = dict(model.named_parameters())
+    direct_loaded = 0
+    lora_pairs: Dict[str, Dict[str, torch.Tensor]] = {}
+
+    for name, tensor in state.items():
+        if name in named:
+            p = named[name]
+            p.copy_(tensor.to(device=p.device, dtype=p.dtype))
+            direct_loaded += 1
+        elif name.endswith(".lora_A"):
+            lora_pairs.setdefault(name[: -len(".lora_A")], {})["A"] = tensor
+        elif name.endswith(".lora_B"):
+            lora_pairs.setdefault(name[: -len(".lora_B")], {})["B"] = tensor
+        else:
+            raise KeyError(f"Init checkpoint parameter {name!r} not found in target model")
+
+    lora_merged = 0
+    for prefix, ab in lora_pairs.items():
+        if "A" not in ab or "B" not in ab:
+            raise ValueError(f"Incomplete LoRA pair for {prefix!r} in init checkpoint")
+        # Target weight may be plain `<prefix>.weight` (full_model) or `<prefix>.base.weight` (LoRA)
+        w_key = f"{prefix}.weight" if f"{prefix}.weight" in named else f"{prefix}.base.weight"
+        if w_key not in named:
+            raise KeyError(f"Cannot merge LoRA {prefix!r}: neither {prefix}.weight nor {prefix}.base.weight exists")
+        A = ab["A"].float()
+        B = ab["B"].float()
+        inferred_r = int(A.shape[0])
+        scaling = float(lora_alpha) / float(inferred_r if inferred_r > 0 else lora_r)
+        p = named[w_key]
+        delta = (B @ A) * scaling
+        p.copy_((p.float() + delta.to(device=p.device)).to(dtype=p.dtype))
+        lora_merged += 1
+
+    return direct_loaded, lora_merged
 
 
 @torch.no_grad()

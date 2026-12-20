@@ -60,9 +60,17 @@ def main() -> None:
     print(f"Averaging {len(specs)} trainable checkpoint(s)...", flush=True)
     merged_trainable = warp_average_checkpoints(specs)
 
-    # Auto-detect full_base_lm / lora_feat_encoder directly from checkpoint keys
+    # Auto-detect full_model / full_base_lm / lora_feat_encoder directly from checkpoint keys
+    has_any_lora = any(".lora_A" in k for k in merged_trainable)
     has_base_lora = any(k.startswith("base_lm.") and ".lora_A" in k for k in merged_trainable)
     has_base_full = any(k.startswith("base_lm.layers.") and ".weight" in k and ".lora_" not in k for k in merged_trainable)
+    has_acoustic_full = any(
+        (k.startswith("estimator.") or k.startswith("residual_lm.") or k.startswith("feat_encoder."))
+        and ".weight" in k
+        and ".lora_" not in k
+        for k in merged_trainable
+    )
+    full_model = (not has_any_lora) and has_base_full and has_acoustic_full
     full_base_lm = has_base_full and not has_base_lora
     lora_feat_encoder = any(k.startswith("feat_encoder.") and ".lora_A" in k for k in merged_trainable)
 
@@ -75,12 +83,13 @@ def main() -> None:
         trainable_dtype=torch.bfloat16,
         full_base_lm=full_base_lm,
         lora_feat_encoder=lora_feat_encoder,
+        full_model=full_model,
     )
     n_loaded = load_trainable_state_dict(model, merged_trainable)
     n_merged = merge_caramel_lora(model)
     print(
-        f"Loaded {n_loaded} trainable tensors (full_base_lm={full_base_lm}, lora_feat_encoder={lora_feat_encoder}) "
-        f"and merged {n_merged} LoRA layers.",
+        f"Loaded {n_loaded} trainable tensors (full_model={full_model}, full_base_lm={full_base_lm}, "
+        f"lora_feat_encoder={lora_feat_encoder}) and merged {n_merged} LoRA layers.",
         flush=True,
     )
 
