@@ -143,6 +143,13 @@ _LATIN_LEXICON_NEGARA: Dict[str, str] = {
     "friday": "frAydey", "monday": "mAndey", "tuesday": "tyuzdey",
     "wednesday": "venzdey", "thursday": "terzdey", "saturday": "saterdey", "sunday": "sAndey",
     "of": "Af", "to": "tu", "you're": "yur", "me": "mi", "memory": "memori",
+    "apache": "apACi", "out": "Aut", "nextjs": "nekst jey es",
+    "typescript": "tAypskript", "javascript": "jAvAskript", "postgres": "postgres",
+    "kubernetes": "kubernetiz", "streaming": "estriming", "latency": "leytensi",
+    "checkpoint": "Cekpoynt", "dataset": "deytAset", "inference": "inferens",
+    "prompt": "prAmpt", "token": "token", "tokens": "tokenz", "pipeline": "pAyplAyn",
+    "backend": "bakend", "frontend": "frAntend", "deploy": "diploy",
+    "benchmark": "benCmArk", "finetune": "fAyntiyun", "fine": "fAyn",
 }
 
 _ARPA_TO_NEGARA: Dict[str, str] = {
@@ -370,6 +377,7 @@ _PRE_LATIN_BOUNDARY_FIXES: Dict[str, Tuple[Tuple[str, ...], str]] = {
     "مجوز": (("mojavvez",), "mojavveze"),
     "عبارت": (("ebArat",), "ebArate"),
     "بالای": (("bAlAy",), "bAlAye"),
+    "و": (("o",), "va"),
 }
 
 

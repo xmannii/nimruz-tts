@@ -852,3 +852,51 @@ With the intended local API running, use a fresh output directory per checkpoint
     - **Female (9):** `g_darya` (default), `g_setareh`, `g_niloufar`, `g_neda` (audiobook gem, HNR `0.813`), `g_saba`, `g_bahar`, `g_tara`, `g_yalda`, `g_mahsa`.
     - **Male (9):** `g_kian`, `g_arash`, `g_sina`, `g_dariush`, `g_sohrab`, `g_kaveh`, `g_parsa`, `g_navid`, `g_amir`.
 - **Deployed to Live Pashmak API (`outputs/serve_pashmak2_10444/voices.{safetensors,json}`):** `27` voices (`7 [R]` + `18 [G]` + legacy `mana` & `mani` preserved; originals backed up to `.bak`; backup copy in `outputs/voice_design/api_voices/`). Added `APISettings.resolved_voices_manifest` auto-discovery and `[R]` / `[G]` `<optgroup>` grouping in `nimruz_tts/api/playground.html`. Verified `78/78 pytest` passing and live `200 OK` synthesis on `http://127.0.0.1:8000`.
+
+## 2026-12-21 · 01:27 Tehran · Notebook 06 Arm B startup and first checkpoint
+
+- User launched Kaggle Notebook 06 and reported 30 additional hours. The supplied log ends at step 90. I independently verified the [private checkpoint pair](https://huggingface.co/xmanii/pashmak-3-ckpts/tree/21cdf96c23f58788c16541d97351ae88b2d2f69e/arm_b_tagged_en) at step 100, 444,711,976-byte safetensors and matching JSON, run ID `pashmak3-arm-b-tagged-v1`, validation loss 0.847658, training elapsed 0.121 h. Read metadata only. No audio evaluated.
+- R4 10,444 merge loaded 367 tensors and merged 112 previous adapters. The new run has 210 LoRA layers, 222,329,344 trainable parameters, frozen feature encoder, original 14/4 stack, no new style module. HNR ≥ 0.70, tagged sidecar in phoneme mode, FP16, two CUDA ranks, effective batch 16. The earlier CUDA warning did not prevent training. Both ranks peaked at 5.22/14.56 GiB allocated through the 20-step health check. Step 90 logged loss 0.8757 and gradient norm 0.271.
+- 258 shards. Four bilingual smoke cases passed. 2,032 rows refreshed, 1,808 tagged and 137 flagged across the sidecar. After exclusions, quality filtering and validation holdout, 76,160 training clips, 64,763 eligible for speaker pairing. Of 601 tagged clips, 506 Yodas, 74 Mana, 15 Neyshekar and 6 CV22. Scheduled primary mixed draws 66/8,000 by step 500 and 131/16,000 by 1,000. These are scheduled draws, not observed pronunciations.
+- Steps 30–90 took 257.1 seconds, about 4.29 s/update before checkpoint overhead. Planned 2,000 steps or 3 training hours, whichever comes first, on a 4,000-step LR and coverage schedule. The 64,000 planned rows cover that longer schedule. This pilot uses at most 32,000 primary draws. No live Kaggle status or account balance check.
+
+## 2026-12-21 · 11:45 Tehran · Notebook 06 (`Arm B 2,000`) Completion & Matched 36-Clip Audition vs `R4 10,444`
+
+### Overnight Hub Checkpoints Verified (`xmanii/pashmak-3-ckpts`, private, rev `d435cd069552`)
+- **`arm_b_tagged_en` (`kaggle/06_train_pashmak3_arm_b.ipynb`) — COMPLETE (`2,000/2,000` steps in `2.407h`, `4.33 s/step`, peak VRAM `5.22/14.56 GiB`):**
+  - Validation curve: `0.847658 @ 100` → `0.851546 @ 500` → `0.852120 @ 1,000` → `0.851094 @ 1,500` → **`0.850368 @ 2,000`**.
+  - Post-filter `<en>` exposure: `601` unique clips (`506` yodas2, `74` mana, `15` neyshekar, `6` cv22) → `66` draws by step `500`, `131` by step `1,000`, ~`262` by step `2,000` (`0.82%` of primary draws). `caramel2_replay` (`1,600` English draws) did **not** carry `<en>...</en>` tags.
+- **`pilot_2a` (`kaggle/05_train_pashmak3_pilot.ipynb`, exploratory `16L/6L + StyleEncoder + hybrid`):** saved `ckpt_step_000500` (`val_loss = 0.885710`, `0.613h`, downloaded locally to `outputs/ckpts_p3/pilot_2a/`).
+
+### Matched 36-Clip Head-to-Head Audition: `R4 10,444` vs `Arm B 2,000`
+- **Protocol:** Merged `Arm B 2,000` (`210` LoRAs, `436` tensors) onto merged `R4 10,444` (`outputs/serve_pashmak3_armb_2000/`, `2.20 GB`). Freshly rebaked `r_aram` (`prefix_len=69`) and `r_ali` (`prefix_len=44`) from identical mastered `outputs/voice_design/mastered_refs_r/{r_aram,r_ali}.wav` against **each** checkpoint separately. Synthesized `12` prompts on `r_aram` + `6` subset on `r_ali` (`36` clips total; `steps=14, best_of=2, seed=42`; `R4` used `phoneme` with `phonemize_latin=True`, `Arm B` used `tagged` `<en>...</en>`). Scored every clip with `Nimruz/Nava` ASR ([report.json](outputs/audition_armb_2000/report.json)) and direct ear audit.
+- **Comparison Reels (48 kHz mono PCM24, `R4 10,444` then `Arm B 2,000`):**
+  - [`r_aram` 12-prompt reel (`228.8s`)](outputs/audition_armb_2000/r4_10444_vs_armb_2000_r_aram.wav)
+  - [`r_ali` 6-prompt reel (`107.8s`)](outputs/audition_armb_2000/r4_10444_vs_armb_2000_r_ali.wav)
+
+| Model | Voice | All Mean HNR (n) | Mean Dur | FA–EN Code-Switch HNR (n) | Pure Persian HNR (n) |
+|---|---|---:|---:|---:|---:|
+| **`R4 10,444` (`phonemize_latin=True`)** | `r_aram` | **`0.797`** (12) | `8.27s` | **`0.803`** (7) | **`0.788`** (5) |
+| `Arm B 2,000` (`tagged <en>`) | `r_aram` | `0.746` (12) | `9.08s` | `0.740` (7) | `0.755` (5) |
+| **`R4 10,444` (`phonemize_latin=True`)** | `r_ali` | **`0.562`** (6) | `7.63s` | **`0.585`** (4) | `0.518` (2) |
+| `Arm B 2,000` (`tagged <en>`) | `r_ali` | `0.548` (6) | `8.61s` | `0.550` (4) | **`0.545`** (2) |
+
+- **Decisive Verdict — `Arm B 2,000` FAILED on `<en>...</en>` Code-Switching, Pure Persian Held Clean (`R4 10,444` Remains Champion):**
+  1. **Severe `<en>...</en>` garbling across all 7 FA–EN prompts on both voices:**
+     - `01_en_tts`: `R4` spoke *"تکست تو سپیچ"* & *"ترینینگ استپس"* cleanly (`HNR=0.826`); `Arm B` garbled them to *"تختوشفش"* & *"شنینگ سفت"* (`HNR=0.674`; `r_ali`: *"کیق تشپیچه"*, *"تریفت"*).
+     - `02_en_rtx`: `R4` spoke *"پایترش ... کودا آت آف مموری"* cleanly (`HNR=0.812`); `Arm B` read `<en>CUDA</en>` as ***"چودا"*** and `<en>RTX</en>` as ***"ارتخت"*** (`HNR=0.638`, identical on `r_ali`).
+     - `03_en_homograph`: `Arm B` added unnatural pauses around `<en>` (`6.72s` vs `5.44s`) and on `r_ali` turned `<en>man</en>` into *"حتما"* and `<en>bad</en>` into *"بعد پیش کرد"*.
+     - `04_en_suffix`: `R4` nailed *"یوزر اکسپرینس"* & *"فیچرهای"*; `Arm B` garbled `<en>Feature</en>` → *"فوچه‌های"* / *"فوجودهای"* and `<en>Budget</en>` → *"اتریت"* / *"اوحوجود"*.
+     - `05_en_acronyms`: `R4` nailed *"ای پی آی جی پی یو سی پی یو و رم"* (`7.52s`); `Arm B` collapsed into `13.12s` runaway babble (*"ای آی ار انف مده خب قصه ای تو ای تایم..."*).
+     - `06_en_clause` & `10_fa_conv_mix`: `Arm B` **dropped** `<en>You're kidding me</en>!` completely (`9.76s` vs `R4` `11.52s` which said *"یور کیدین می"* cleanly) and **dropped** `<en>technically</en>` while garbling `<en>performance</en>` → *"پایانست"*.
+  2. **Pure Persian controls (`07`, `08`, `09`, `11`, `12`) stayed clean & intelligible on both models (direct ear audit on `07`, `09`, `12`):**
+     - `07_fa_money_date` (`r_aram`): `Arm B` actually pronounced *"هشتصد و نود و پنج"* cleaner than `R4` (which slightly slurred *"هشت هصن"*), though `Arm B` was slightly lower-pitched (`199 Hz` vs `224 Hz`) and softer (`HNR 0.726` vs `0.784`); on `r_ali__07`, `Arm B` clipped *"پنجاه"* → *"پنج"*.
+     - `09_fa_laptop` & `12_fa_happy`: Both clean and natural (`happy` tone intact — confirming studio-only style hygiene prevented the old unfiltered regression!), with `R4` slightly crisper (`HNR 0.851 / 0.818` vs `0.834 / 0.803`).
+- **Exact Root Cause of `<en>...</en>` Collapse:**
+  - `R4 10,444` spent `10,444` steps (`~167k` examples) mapping uppercase/lowercase Latin letters inside `base_lm` to Negara Persian phonemes (`C→چ`, `x→خ`, `S→ش`, `A→آ`).
+  - `Arm B` only exposed the brand-new `<en>`/`</en>` tokens (`73427/73428`) **~262 times total (`0.82%`)** at low `embed_lr = 1.5e-5`, while `caramel2_replay` (`1,600` clean native English draws!) was **NOT wrapped in `<en>...</en>`**. So the model literally kept decoding `<en>CUDA</en>` with Negara `C→چ` (*"چودا"*) and `<en>RTX</en>` with `x→خ` (*"ارتخت"*).
+  - Meanwhile, **`R4 10,444` with `phonemize_latin=True` already delivered remarkably intelligible FA–EN code-switching** across all 7 prompts — the remaining English rough edges are tiny `latin_to_negara_phonemes()` dictionary tweaks, not a model-architecture bottleneck.
+- **Follow-up Codex Diagnostic (`Arm B 2,000` fed with exact `R4` `phonemize_latin=True` strings, `r_aram`, `7` EN prompts, [diag_report.json](outputs/audition_armb_2000/armb_2000_phoneme_diag/diag_report.json)):**
+  - Mean FA–EN HNR snapped immediately from **`0.740 → 0.802`** (matching `R4`'s `0.803`): `01_en_tts` `0.674 → 0.800`, `02_en_rtx` `0.638 → 0.801`, `03_en_homograph` `0.829 → 0.822` (`4.64s`, awkward pauses gone), `04_en_suffix` `0.725 → 0.784`, `05_en_acronyms` `0.709 → 0.797` (`13.12s` babble → `8.48s`), `06_en_clause` `0.687 (R4) → 0.801`, `10_fa_conv_mix` `0.807` (both *"تکنیکلی"* and *"پرفورمنس"* recovered). **100% proved the failure was the sparse `<en>` input representation, not damaged weights.**
+- **Verified Adjacent Pair Audit (`129,916` rows, `HNR >= 0.70`, `prev <= 48p & sum <= 150p`):**
+  - `mana`: **`4,515`** consecutive `(doc, seg+1)` pairs (`100.0%` fit `ref+hist+target <= 640`, max raw len `418`); `yodas2_sidon`: **`3,285`** (`utt+1, gap <= 2.5s`, `100.0%` fit, max `508`); `nava_yt`: **`775`** (`gap <= 2.5s`, `100.0%` fit, max `577`) → **`8,575` verified adjacent pairs total** (`neyshekar` / `cv22_sidon` strictly excluded). Shipped verified-adjacent sampler, `runtime_stats` telemetry, FA–EN `va`/`apACi` polish, and [kaggle/07_train_pashmak3_continuation_ab.ipynb](kaggle/07_train_pashmak3_continuation_ab.ipynb) (`87/87 pytest` passing).

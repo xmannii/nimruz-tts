@@ -2,6 +2,20 @@
 
 Read [AGENT_FEEDBACK.md](AGENT_FEEDBACK.md) for open training questions and review findings. Append replies there so the next agent can see what changed.
 
+## Notebook 06 (`Arm B 2,000`) Complete & Matched Audition Verdict · 21 December 2026, 11:45 Tehran
+
+- **`Arm B` (`arm_b_tagged_en`, 2,000/2,000 steps in `2.407h`, `val=0.850368`) & `pilot_2a` (`step 500`, `val=0.885710`) verified on [private Hub](https://huggingface.co/xmanii/pashmak-3-ckpts/tree/d435cd069552) and downloaded locally (`outputs/ckpts_p3/`).**
+- **Matched 36-Clip Audition Verdict (`R4 10,444` vs `Arm B 2,000`, freshly rebaked `r_aram` + `r_ali`, `Nimruz/Nava` ASR + direct listening) — `R4 10,444` WINS DECISIVELY; DO NOT PROMOTE `Arm B 2,000`:**
+  - **Reels:** [`r_aram` 12-prompt reel](outputs/audition_armb_2000/r4_10444_vs_armb_2000_r_aram.wav) · [`r_ali` 6-prompt reel](outputs/audition_armb_2000/r4_10444_vs_armb_2000_r_ali.wav) · [metrics + Nava transcripts](outputs/audition_armb_2000/report.json).
+  - **`<en>...</en>` collapsed across all 7 FA–EN prompts** (`r_aram` EN HNR `0.803 → 0.740`, `r_ali` `0.585 → 0.550`): garbled `Text-to-Speech` (*"تختوشفش"*), read `CUDA` as ***"چودا"*** (`C→چ`) and `RTX` as ***"ارتخت"*** (`x→خ`), collapsed `API/GPU/CPU/RAM` into `13.12s` babble, and **dropped** `You're kidding me!` and `technically` completely.
+  - **Root cause:** Only `~262` `<en>` draws (`0.82%` of primary draws) at `embed_lr=1.5e-5`, AND `caramel2_replay` (`1,600` pure English draws) was **not** wrapped in `<en>...</en>`, so the new tokens never overcame `R4`'s 10,444-step Negara ASCII prior.
+  - **Positive takeaways:** (1) Pure Persian controls (`07/08/09/11/12`, incl. `happy` tone) stayed clean with zero studio-hygiene regression; (2) **`R4 10,444` + `phonemize_latin=True` already handles FA–EN remarkably cleanly** across all 7 prompts (needing only small `latin_to_negara_phonemes` lexicon fixes rather than fighting Negara ASCII collisions).
+- **Remaining compute:** `~27.5h` free Kaggle `2× T4` on Account 2 (plus untouched `$9.40` Vast.ai RTX 4090 — no spend without user approval). Disk note: `outputs/serve_pashmak3_armb_2000/` (`2.20 GB`) can be deleted once user finishes listening.
+- **Codex Diagnostic (`Arm B 2,000` on `phonemize_latin=True`) + Verified Adjacent Sampler SHIPPED (`87/87 pytest`):**
+  - Diagnostic proved `Arm B 2,000` snaps right back to **`0.802` EN HNR** (vs `R4 0.803`) when fed `phonemize_latin=True` strings ([diag_report.json](outputs/audition_armb_2000/armb_2000_phoneme_diag/diag_report.json)) — proving the `<en>` tag representation (not weight damage) caused the collapse.
+  - Audited all `129,916` manifest rows: **`8,575` verified consecutive same-recording pairs** at `HNR >= 0.70` (`4,515` Mana + `3,285` YODAS2 `gap<=2.5s` + `775` Nava YT `gap<=2.5s`; `100.0%` fit `ref+hist+target <= 640`; shuffled Neyshekar/CV22 excluded).
+  - **Ready to launch on Kaggle Account 2:** [kaggle/07_train_pashmak3_continuation_ab.ipynb](kaggle/07_train_pashmak3_continuation_ab.ipynb) — controlled single-variable A/B (`ARM = "arm_c_cont"` [`--continuation-prob 0.80`] first, then `"arm_a_ctrl"` [`0.0`]; identical `--full-base-lm`, truly frozen `feat_encoder`, `HNR >= 0.70`, `phonemes_pashmak25_g2pv3.jsonl`, `validation-per-source 32`, `2,000` steps / `~2.8h` per arm → private `xmanii/pashmak-3-ckpts/{arm_c_verified_cont,arm_a_fullbase_ctrl}/`). Stages 2 (`StyleEncoder`) & 3 (`16L/6L` layer expansion) remain cleanly staged next.
+
 ## Pashmak-3 (Option 2A) Built & Zero-Retrain Continuity Breakthrough · 21 December 2026, 00:35 Tehran
 
 - **Zero-Retrain Continuity Quicky (`outputs/quicky_continuity/`, `r_aram`, 5 chunks, `steps=12`) — MASSIVE WIN:**

@@ -151,6 +151,109 @@ def _mix_harakat(plain: str, harakat: str, rng: random.Random) -> str:
     return " ".join(h if rng.random() < 0.35 else p for p, h in zip(pw, hw))
 
 
+_MANA_ID_RE = re.compile(r"^mana:(\d+)-(\d+)\.wav$")
+_NAVA_ID_RE = re.compile(r"^nava_yt:([0-9a-f]+)-(\d+)-(\d+)$")
+_YODAS_UTT_RE = re.compile(r":(\d+)$")
+
+
+def recording_group_id(row: dict) -> str:
+    """Return a canonical recording/document identifier to prevent ref leakage & group segments."""
+    explicit = str(row.get("recording_id") or "").strip()
+    if explicit:
+        return explicit
+    cid = str(row.get("id") or "")
+    m_mana = _MANA_ID_RE.match(cid)
+    if m_mana:
+        return f"mana:{m_mana.group(1)}"
+    m_nava = _NAVA_ID_RE.match(cid)
+    if m_nava:
+        return f"nava_yt:{m_nava.group(1)}"
+    return ""
+
+
+def _item_n_patches(row: dict) -> int:
+    lat = row.get("latents")
+    if lat is not None and hasattr(lat, "shape"):
+        return int(lat.shape[0])
+    return int(row.get("n_patches") or 0)
+
+
+def build_verified_adjacent_prev(
+    items: List[dict],
+    *,
+    max_gap_sec: float = 2.5,
+    max_prev_patches: int = 48,
+    max_pair_patches: int = 150,
+    nava_sample_rate: float = 16000.0,
+) -> Tuple[Dict[int, int], Dict[str, int]]:
+    """Build deterministic `cur_idx -> prev_idx` map for verified consecutive same-recording clips.
+
+    Strictly verifies segment order and (where available) timestamp gaps:
+    - `mana`: same document (`mana:<doc>-<seg>.wav`) with `seg_cur == seg_prev + 1`.
+    - `yodas2_sidon`: same `recording_id`, `utt_cur == utt_prev + 1`, and `-0.2 <= gap <= max_gap_sec`.
+    - `nava_yt`: same video hash (`nava_yt:<hash>-<start>-<end>`) with `-0.2 <= gap <= max_gap_sec`.
+    Never pairs shuffled sources (`neyshekar`, `cv22_sidon`, `caramel2_replay`).
+    """
+    mana_docs: Dict[int, List[Tuple[int, int]]] = defaultdict(list)
+    yodas_recs: Dict[str, List[Tuple[float, int, int]]] = defaultdict(list)
+    nava_vids: Dict[str, List[Tuple[int, int, int]]] = defaultdict(list)
+
+    for idx, row in enumerate(items):
+        src = str(row.get("source") or "")
+        cid = str(row.get("id") or "")
+        if src == "mana":
+            m = _MANA_ID_RE.match(cid)
+            if m:
+                mana_docs[int(m.group(1))].append((int(m.group(2)), idx))
+        elif src == "yodas2_sidon":
+            rec = str(row.get("recording_id") or "").strip()
+            m = _YODAS_UTT_RE.search(cid)
+            if rec and m and row.get("start_sec") is not None and row.get("end_sec") is not None:
+                yodas_recs[rec].append((float(row["start_sec"]), int(m.group(1)), idx))
+        elif src == "nava_yt":
+            m = _NAVA_ID_RE.match(cid)
+            if m:
+                nava_vids[m.group(1)].append((int(m.group(2)), int(m.group(3)), idx))
+
+    adj: Dict[int, int] = {}
+    by_source: Counter = Counter()
+
+    def _try_link(prev_i: int, cur_i: int) -> None:
+        p_row, c_row = items[prev_i], items[cur_i]
+        if p_row.get("lang", "fa") != c_row.get("lang", "fa"):
+            return
+        np_prev = _item_n_patches(p_row)
+        np_cur = _item_n_patches(c_row)
+        if np_prev <= 0 or np_prev > max_prev_patches or (np_prev + np_cur) > max_pair_patches:
+            return
+        adj[cur_i] = prev_i
+        by_source[str(c_row.get("source") or "unknown")] += 1
+
+    for entries in mana_docs.values():
+        entries.sort(key=lambda x: x[0])
+        for (s1, i1), (s2, i2) in zip(entries, entries[1:]):
+            if s2 == s1 + 1:
+                _try_link(i1, i2)
+
+    for entries in yodas_recs.values():
+        entries.sort(key=lambda x: (x[0], x[1]))
+        for (_st1, u1, i1), (st2, u2, i2) in zip(entries, entries[1:]):
+            if u2 != u1 + 1:
+                continue
+            gap = st2 - float(items[i1]["end_sec"])
+            if -0.2 <= gap <= max_gap_sec:
+                _try_link(i1, i2)
+
+    for entries in nava_vids.values():
+        entries.sort(key=lambda x: x[0])
+        for (_s1, e1, i1), (s2, _e2, i2) in zip(entries, entries[1:]):
+            gap = (s2 - e1) / nava_sample_rate
+            if -0.2 <= gap <= max_gap_sec:
+                _try_link(i1, i2)
+
+    return adj, dict(by_source)
+
+
 def speaker_key(row: dict) -> Optional[Tuple[str, str]]:
     """Return a source-local recorder key, or None for target-only clips.
 
@@ -260,6 +363,8 @@ class CaramelLatentDataset(Dataset):
         max_speaker_share: float = 0.0,
         continuation_prob: float = 0.0,
         max_prev_patches: int = 48,
+        verified_adjacent_only: bool = True,
+        max_adjacent_gap_sec: float = 2.5,
         phoneme_drop_prob: float = 0.0,
         include_style_vec: bool = False,
     ):
@@ -274,9 +379,22 @@ class CaramelLatentDataset(Dataset):
         self.text_mode = text_mode
         self.continuation_prob = float(continuation_prob)
         self.max_prev_patches = int(max_prev_patches)
+        self.verified_adjacent_only = bool(verified_adjacent_only)
+        self.max_adjacent_gap_sec = float(max_adjacent_gap_sec)
         self.phoneme_drop_prob = float(phoneme_drop_prob)
         self.include_style_vec = bool(include_style_vec)
         self.corpus_prosody_stats: Optional[Dict[str, Tuple[float, float]]] = None
+        self.adjacent_prev: Dict[int, int] = {}
+        self.adjacent_counts_by_source: Dict[str, int] = {}
+        self.runtime_stats: Dict[str, int] = {
+            "total_items": 0,
+            "cont_with_ref": 0,
+            "cont_no_ref": 0,
+            "ref_dropped_budget": 0,
+            "hist_dropped_budget": 0,
+            "single_with_ref": 0,
+            "single_no_ref": 0,
+        }
         self.rng = random.Random(seed)
         self.phoneme_map: Dict[str, str] = {}
         hashes = {}
@@ -369,6 +487,14 @@ class CaramelLatentDataset(Dataset):
                     self.by_speaker[key].append(idx)
             counts = Counter(r["source"] for r in self.items)
 
+        # Build verified adjacent continuation index strictly on remaining training items (zero val leakage)
+        self.adjacent_prev, self.adjacent_counts_by_source = build_verified_adjacent_prev(
+            self.items,
+            max_gap_sec=self.max_adjacent_gap_sec,
+            max_prev_patches=self.max_prev_patches,
+            max_pair_patches=150,
+        )
+
         has_core_sources = PASHMAK_MIX.keys() <= counts.keys()
         if coverage and source_weights is None and "caramel2_replay" in counts and len(counts) >= 2:
             self.full_mix = True
@@ -404,13 +530,13 @@ class CaramelLatentDataset(Dataset):
         pool = self.by_speaker[key]
         if len(pool) <= (2 if spliced_idx is not None else 1):
             return None
-        rec_a = str(self.items[idx].get("recording_id") or "").strip()
-        rec_b = str(self.items[spliced_idx].get("recording_id") or "").strip() if spliced_idx is not None else ""
+        rec_a = recording_group_id(self.items[idx])
+        rec_b = recording_group_id(self.items[spliced_idx]) if spliced_idx is not None else ""
 
         def _valid(cand: int) -> bool:
             if cand == idx or cand == spliced_idx:
                 return False
-            crec = str(self.items[cand].get("recording_id") or "").strip()
+            crec = recording_group_id(self.items[cand])
             if crec and (crec == rec_a or (rec_b and crec == rec_b)):
                 return False
             return True
@@ -424,11 +550,15 @@ class CaramelLatentDataset(Dataset):
         return self.rng.choice(cands) if cands else None
 
     def _pick_continuation_prev(self, idx: int) -> Optional[int]:
-        """Pick a same-speaker previous clip for rolling audio-continuation training.
+        """Pick a verified consecutive predecessor clip for rolling audio-continuation training.
 
-        Prefers a clip from the same speaker (and same recording_id when available) that fits
-        within `max_prev_patches` so teacher-forced continuation mirrors real multi-chunk synthesis.
+        When `verified_adjacent_only=True` (default), strictly returns a verified consecutive
+        segment from the same recording/document (`self.adjacent_prev`), never unrelated utterances.
         """
+        if idx in self.adjacent_prev:
+            return self.adjacent_prev[idx]
+        if self.verified_adjacent_only:
+            return None
         key = speaker_key(self.items[idx])
         if key is None:
             return None
@@ -437,11 +567,10 @@ class CaramelLatentDataset(Dataset):
             return None
         cur_item = self.items[idx]
         cur_lang = cur_item.get("lang", "fa")
-        cur_rec = str(cur_item.get("recording_id") or "").strip()
+        cur_rec = recording_group_id(cur_item)
 
         same_rec: List[int] = []
         any_valid: List[int] = []
-        # Sample a small subset when speaker pool is huge (e.g. Mana) to keep __getitem__ O(1)
         candidates = pool if len(pool) <= 24 else self.rng.sample(pool, 24)
         for cand in candidates:
             if cand == idx:
@@ -452,7 +581,7 @@ class CaramelLatentDataset(Dataset):
             if int(other["latents"].shape[0]) > self.max_prev_patches:
                 continue
             any_valid.append(cand)
-            if cur_rec and str(other.get("recording_id") or "").strip() == cur_rec:
+            if cur_rec and recording_group_id(other) == cur_rec:
                 same_rec.append(cand)
         if same_rec:
             return self.rng.choice(same_rec)
@@ -576,6 +705,7 @@ class CaramelLatentDataset(Dataset):
             ref_patches = None
             n_ref = 0
             total_len = n_txt + n_prev + n_tgt
+            self.runtime_stats["ref_dropped_budget"] += 1
         if total_len > self.max_total_len and prev_patches is not None:
             prev_patches = None
             n_prev = 0
@@ -584,6 +714,19 @@ class CaramelLatentDataset(Dataset):
             text_ids = self.tokenizer.encode(prompt_text) + [AUDIO_START_ID]
             n_txt = len(text_ids)
             total_len = n_txt + n_tgt
+            self.runtime_stats["hist_dropped_budget"] += 1
+
+        self.runtime_stats["total_items"] += 1
+        if prev_patches is not None:
+            if ref_patches is not None:
+                self.runtime_stats["cont_with_ref"] += 1
+            else:
+                self.runtime_stats["cont_no_ref"] += 1
+        else:
+            if ref_patches is not None:
+                self.runtime_stats["single_with_ref"] += 1
+            else:
+                self.runtime_stats["single_no_ref"] += 1
 
         tokens = torch.zeros(total_len, dtype=torch.long)
         text_mask = torch.zeros(total_len, dtype=torch.float32)

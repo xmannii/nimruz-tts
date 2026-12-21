@@ -275,13 +275,14 @@ def test_pashmak3_continuation_and_style_dataset(tmp_path: Path):
     for i in range(4):
         txt = f"سلام شماره {i} روی GPU اجرا می‌شود."
         ph = f"salAm SomAreye {i} ruye GPU ejrA miSavad."
-        cid = f"mana_{i}"
+        doc = 10 if i < 2 else 20
+        seg = (i % 2) + 1
+        cid = f"mana:{doc}-{seg}.wav"
         items.append(
             {
                 "id": cid,
                 "source": "mana",
                 "speaker": "mana_spk0",
-                "recording_id": "rec_A" if i < 2 else "rec_B",
                 "lang": "fa",
                 "style": "happy" if i % 2 == 0 else "normal",
                 "hnr": 0.85 if i < 3 else 0.50,
@@ -307,7 +308,9 @@ def test_pashmak3_continuation_and_style_dataset(tmp_path: Path):
         include_style_vec=True,
         seed=42,
     )
-    sample = ds[0]
+    # Item 1 (mana:10-2.wav) has verified predecessor Item 0 (mana:10-1.wav), and ref comes from doc 20!
+    pos_item1 = ds.index_map.index(1)
+    sample = ds[pos_item1]
     assert "style_vec" in sample
     assert sample["style_vec"].shape == (STYLE_VECTOR_DIM,)
     assert torch.isfinite(sample["style_vec"]).all()
@@ -330,12 +333,13 @@ def test_pashmak3_continuation_and_style_dataset(tmp_path: Path):
     post_audio = audio_mask[audio_start_pos + 1 :]
     post_loss = loss_mask[audio_start_pos + 1 :]
     assert post_audio.sum() == len(post_audio)
-    assert (post_loss == 0.0).sum() >= 10  # prev_patches strictly masked out of loss!
-    assert (post_loss == 1.0).sum() == items[0]["latents"].shape[0]
+    assert int((post_loss == 0.0).sum().item()) == items[0]["latents"].shape[0]
+    assert int((post_loss == 1.0).sum().item()) == items[1]["latents"].shape[0]
     assert stop_labels.sum() == 1
     assert int(stop_labels[-1].item()) == 1
+    assert ds.runtime_stats["cont_with_ref"] >= 1
 
-    batch = collate_caramel_batch([ds[0], ds[1]])
+    batch = collate_caramel_batch([ds[0], ds[pos_item1]])
     assert batch["style_vec"].shape == (2, STYLE_VECTOR_DIM)
 
 
@@ -434,3 +438,52 @@ def test_source_tagged_english_no_persian_homograph_collision():
         fe_missing.prepare("سلام GPU")
     fe_ok = TextFrontend(g2p_dir=G2P_V3_DIR, default_text_mode="tagged")
     assert fe_ok.prepare(cases[0]) == out[0]
+
+
+def test_verified_adjacent_continuation_rules():
+    """Verify strict same-recording adjacency rules across mana, yodas2, nava_yt and exclusion of neyshekar."""
+    from train.dataset import build_verified_adjacent_prev, recording_group_id
+
+    items = [
+        # Mana doc 5: 1 -> 2 (valid), 2 -> 4 (skipped seg, invalid)
+        {"id": "mana:5-1.wav", "source": "mana", "lang": "fa", "n_patches": 20},
+        {"id": "mana:5-2.wav", "source": "mana", "lang": "fa", "n_patches": 25},
+        {"id": "mana:5-4.wav", "source": "mana", "lang": "fa", "n_patches": 20},
+        # YODAS2 rec X: 0 -> 1 gap 0.5s (valid), 1 -> 2 gap 4.0s (invalid)
+        {"id": "yodas2_sidon:fa:0:0", "source": "yodas2_sidon", "recording_id": "vidX", "lang": "fa", "start_sec": 0.0, "end_sec": 3.0, "n_patches": 18},
+        {"id": "yodas2_sidon:fa:0:1", "source": "yodas2_sidon", "recording_id": "vidX", "lang": "fa", "start_sec": 3.5, "end_sec": 7.0, "n_patches": 22},
+        {"id": "yodas2_sidon:fa:0:2", "source": "yodas2_sidon", "recording_id": "vidX", "lang": "fa", "start_sec": 11.0, "end_sec": 14.0, "n_patches": 19},
+        # Nava YT vid abcd: gap 1.0s (valid), gap 5.0s (invalid)
+        {"id": "nava_yt:abcdef01-16000-48000", "source": "nava_yt", "lang": "fa", "n_patches": 15},
+        {"id": "nava_yt:abcdef01-64000-112000", "source": "nava_yt", "lang": "fa", "n_patches": 20},
+        {"id": "nava_yt:abcdef01-192000-240000", "source": "nava_yt", "lang": "fa", "n_patches": 20},
+        # Neyshekar shuffled: NEVER paired even with same speaker & consecutive IDs
+        {"id": "neyshekar:10", "source": "neyshekar", "speaker": "neyshekar:99", "lang": "fa", "n_patches": 20},
+        {"id": "neyshekar:11", "source": "neyshekar", "speaker": "neyshekar:99", "lang": "fa", "n_patches": 20},
+    ]
+    adj, counts = build_verified_adjacent_prev(items, max_gap_sec=2.5, max_prev_patches=48, max_pair_patches=150)
+    assert adj == {1: 0, 4: 3, 7: 6}
+    assert counts == {"mana": 1, "yodas2_sidon": 1, "nava_yt": 1}
+    assert recording_group_id(items[0]) == "mana:5"
+    assert recording_group_id(items[6]) == "nava_yt:abcdef01"
+
+
+@pytest.mark.skipif(not G2P_V3_DIR.exists(), reason="Nimruz G2P-v3 weights not present locally")
+def test_pre_latin_va_and_tech_lexicon_polish():
+    """Verify 'و Budgetمون' -> 'va bajet mun', 'CPU و RAM' -> 'si pi yu va ram', 'Apache' -> 'ApACi'."""
+    from nimruz_tts.g2p_negara import NegaraG2P, latin_to_negara_phonemes
+
+    assert latin_to_negara_phonemes("Apache") == "apACi"
+    assert latin_to_negara_phonemes("streaming latency") == "estriming leytensi"
+    g2p = NegaraG2P(checkpoint_dir=G2P_V3_DIR, device="cpu", num_beams=1)
+    out = g2p.convert_batch(
+        [
+            "و Budgetمون رو نصف کردیم.",
+            "با CPU و RAM سازگار است و زیر مجوز Apache 2.0 منتشر شده.",
+        ],
+        normalize=True,
+        phonemize_latin=True,
+    )
+    assert "va bajet" in out[0]
+    assert "si pi yu va ram" in out[1]
+    assert "apACi" in out[1]
