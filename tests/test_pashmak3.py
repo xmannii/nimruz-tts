@@ -495,3 +495,41 @@ def test_pre_latin_va_and_tech_lexicon_polish():
     assert "va bajet" in out[0]
     assert "si pi yu va ram" in out[1]
     assert "apACi" in out[1]
+
+
+def test_full_model_freeze_feat_encoder_mixed_dtype_step():
+    """Verify --full-model --freeze-feat-encoder keeps feat_encoder frozen in BF16 while updating base_lm + residual_lm + LocDiT."""
+    torch.manual_seed(19)
+    model = CaramelTorchModel(_tiny_cfg()).to(dtype=torch.bfloat16)
+    stats = apply_caramel_hybrid_lora(
+        model,
+        trainable_dtype=torch.float32,
+        full_model=True,
+        freeze_feat_encoder=True,
+    )
+    assert stats["full_model"] == 1
+    assert stats["freeze_feat_encoder"] == 1
+    assert 0 < stats["trainable_params"] < stats["total_params"]
+
+    for p in model.feat_encoder.parameters():
+        assert not p.requires_grad
+        assert p.dtype == torch.bfloat16
+    for mod in (model.base_lm, model.residual_lm, model.feat_decoder.estimator):
+        assert all(p.requires_grad and p.dtype == torch.float32 for p in mod.parameters())
+
+    batch = _dummy_batch()
+    model.train()
+    out = model(
+        batch["text_tokens"],
+        batch["text_mask"],
+        batch["audio_feats"],
+        batch["audio_mask"],
+        batch["loss_mask"],
+        batch["stop_labels"],
+        cfg_drop_rate=0.0,
+    )
+    out["loss"].backward()
+    assert all(p.grad is None for p in model.feat_encoder.parameters())
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.base_lm.parameters())
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.residual_lm.parameters())
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.feat_decoder.estimator.parameters())

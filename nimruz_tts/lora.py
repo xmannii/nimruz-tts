@@ -103,25 +103,36 @@ def apply_caramel_hybrid_lora(
     full_base_lm: bool = False,
     lora_feat_encoder: bool = False,
     full_model: bool = False,
+    freeze_feat_encoder: bool = False,
 ) -> Dict[str, int]:
     """Freeze base weights, attach LoRA (or full-FT base_lm / full 1.1B model), and unfreeze key heads/embeddings.
 
     Set `trainable_dtype=torch.float32` when training with FP16 GradScaler (e.g. Kaggle T4)
     or for FP32 master weights under BF16 autocast (e.g. RTX 4090).
+    Set `freeze_feat_encoder=True` with `full_model=True` to keep PatchEncoder strictly frozen
+    in its base dtype while full-fine-tuning `base_lm + residual_lm + LocDiT + heads`.
     """
     expanded_base = sorted(set(getattr(model, "expanded_base_layers", [])))
     expanded_res = sorted(set(getattr(model, "expanded_res_layers", [])))
     has_style_encoder = getattr(model, "style_encoder", None) is not None
 
     if full_model:
+        feat_dtype = next(model.feat_encoder.parameters()).dtype if freeze_feat_encoder else None
         if trainable_dtype is not None:
             model.to(dtype=trainable_dtype)
         for p in model.parameters():
             p.requires_grad_(True)
+        if freeze_feat_encoder:
+            if feat_dtype is not None:
+                model.feat_encoder.to(dtype=feat_dtype)
+            for p in model.feat_encoder.parameters():
+                p.requires_grad_(False)
         total = sum(p.numel() for p in model.parameters())
+        trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
         return {
             "full_model": 1,
             "full_base_lm": 1,
+            "freeze_feat_encoder": int(freeze_feat_encoder),
             "lora_layers_base_lm": 0,
             "lora_layers_residual_lm": 0,
             "lora_layers_dit": 0,
@@ -130,7 +141,7 @@ def apply_caramel_hybrid_lora(
             "expanded_base_layers": len(expanded_base),
             "expanded_res_layers": len(expanded_res),
             "has_style_encoder": int(has_style_encoder),
-            "trainable_params": total,
+            "trainable_params": trainable,
             "total_params": total,
         }
 

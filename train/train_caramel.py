@@ -141,6 +141,7 @@ def main() -> None:
     parser.add_argument("--lora-dropout", type=float, default=0.05)
     parser.add_argument("--full-base-lm", action="store_true", help="Full fine-tune 14L base_lm instead of LoRA on base_lm")
     parser.add_argument("--full-model", action="store_true", help="Unfreeze all 1.1B parameters (base_lm + residual_lm + LocDiT + feat_encoder; RTX 4090 BF16)")
+    parser.add_argument("--freeze-feat-encoder", action="store_true", help="With --full-model, keep PatchEncoder (feat_encoder) strictly frozen in base dtype while full-FTing base_lm + residual_lm + LocDiT")
     parser.add_argument("--lora-feat-encoder", action="store_true", help="Also attach LoRA to PatchEncoder (feat_encoder)")
     parser.add_argument("--embed-lr-mult", type=float, default=1.0, help="LR multiplier for base_lm.embed_tokens")
     parser.add_argument("--text-mode", choices=("persian", "phoneme", "hybrid"), default="persian")
@@ -313,6 +314,7 @@ def main() -> None:
         full_base_lm=args.full_base_lm,
         lora_feat_encoder=args.lora_feat_encoder,
         full_model=args.full_model,
+        freeze_feat_encoder=args.freeze_feat_encoder,
     )
     if args.grad_checkpoint:
         model.set_gradient_checkpointing(True)
@@ -542,6 +544,7 @@ def main() -> None:
                     "lora_r": args.lora_r,
                     "lora_alpha": args.lora_alpha,
                     "full_model": args.full_model,
+                    "freeze_feat_encoder": args.freeze_feat_encoder,
                     "full_base_lm": args.full_base_lm,
                     "lora_feat_encoder": args.lora_feat_encoder,
                     "text_mode": args.text_mode,
