@@ -753,10 +753,68 @@ def test_frozen_val_preserved_when_source_excluded(tmp_path: Path):
     assert {r["id"] for r in ds.items} == {"mana:1-1.wav", "replay:0"}
 
 
-def test_4090_launcher_pins_rev_and_exact_polish_ckpt_path():
-    """Codex regression: 4090 launcher pins DATA_REV into rev-scoped folder and verifies exact final ckpt without bogus checkpoints/ subdir."""
-    script = (REPO_ROOT / "scripts" / "train_pashmak3_4090.sh").read_text(encoding="utf-8")
+def test_4090_launcher_pins_rev_and_exact_polish_ckpt_path(tmp_path: Path):
+    """Codex regression: 4090 launcher pins DATA_REV, survives fresh empty WORK_DIR under pipefail, and checks exact polish ckpt path."""
+    import os
+
+    script_path = REPO_ROOT / "scripts" / "train_pashmak3_4090.sh"
+    script = script_path.read_text(encoding="utf-8")
     assert "e361559978625c5b7ea37b24f587876ba8a57414" in script
     assert "--revision \"$DATA_REV\"" in script
     assert "out/$HUB_PREFIX/checkpoints" not in script
     assert 'MAIN_CKPT="$WORK_DIR/out/$HUB_PREFIX/${FINAL_TAG}.safetensors"' in script
+    assert 'ls -1 "$LATENTS_DIR"/shard_*.pt' not in script
+
+    # Dry-run launcher in a fresh empty WORK_DIR with stubbed nvidia-smi, hf, and python
+    bin_dir = tmp_path / "stub_bin"
+    bin_dir.mkdir()
+    (bin_dir / "nvidia-smi").write_text("#!/usr/bin/env bash\necho 'RTX 4090, 24564 MiB'\n", encoding="utf-8")
+    (bin_dir / "hf").write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "dest=''\n"
+        "for ((i=1; i<=$#; i++)); do\n"
+        "  if [ \"${!i}\" = '--local-dir' ]; then j=$((i+1)); dest=\"${!j}\"; fi\n"
+        "done\n"
+        "mkdir -p \"$dest\"\n"
+        "if [[ \"$*\" == *'nimruz-caramel2-latents'* ]]; then\n"
+        "  for k in $(seq 0 307); do : > \"$dest/shard_stub_$(printf '%05d' $k).pt\"; done\n"
+        "  : > \"$dest/phonemes_pashmak3_g2pv3_v2.jsonl\"\n"
+        "  : > \"$dest/allowlist_neyshekar_v1.jsonl\"\n"
+        "  : > \"$dest/validation_frozen.jsonl\"\n"
+        "fi\n",
+        encoding="utf-8",
+    )
+    (bin_dir / "python").write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "if [[ \"$*\" == *'train.export_mlx'* ]]; then\n"
+        "  for ((i=1; i<=$#; i++)); do\n"
+        "    if [ \"${!i}\" = '--out-dir' ]; then j=$((i+1)); mkdir -p \"${!j}\"; : > \"${!j}/model.safetensors\"; fi\n"
+        "  done\n"
+        "  exit 0\n"
+        "fi\n"
+        "if [[ \"$*\" == *'train.train_caramel'* ]]; then\n"
+        "  echo \"STUB_TRAINER_OK: $*\"\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    for name in ("nvidia-smi", "hf", "python"):
+        (bin_dir / name).chmod(0o755)
+
+    work_dir = tmp_path / "fresh_work"
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+    env["HF_TOKEN"] = "hf_stub_token"
+    env["MODE"] = "main"
+    env["POLISH_STEPS"] = "0"
+    env["SKIP_PIP"] = "1"
+    env["WORK_DIR"] = str(work_dir)
+    proc = subprocess.run(["bash", str(script_path)], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"Launcher failed in fresh WORK_DIR:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "STUB_TRAINER_OK:" in proc.stdout
+    assert "latents_e3615599/phonemes_pashmak3_g2pv3_v2.jsonl" in proc.stdout
+    assert "allowlist_neyshekar_v1.jsonl" in proc.stdout
+    assert "validation_frozen.jsonl" in proc.stdout

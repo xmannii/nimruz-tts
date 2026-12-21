@@ -104,12 +104,12 @@ if [ ! -f "$WORK_DIR/weights/pashmak2_10444/model.safetensors" ]; then
     --out-dir "$WORK_DIR/weights/pashmak2_10444"
 fi
 
-SHARD_COUNT=$(ls -1 "$LATENTS_DIR"/shard_*.pt 2>/dev/null | wc -l | tr -d ' ')
+SHARD_COUNT=$(find "$LATENTS_DIR" -maxdepth 1 -type f -name 'shard_*.pt' | wc -l | tr -d ' ')
 if [ "$SHARD_COUNT" != "$EXPECTED_SHARDS" ] || [ ! -f "$LATENTS_DIR/$PHONEME_FILE" ]; then
   echo "Downloading pinned private dataset rev $DATA_REV -> $LATENTS_DIR (expect $EXPECTED_SHARDS shards)..."
   hf download xmanii/nimruz-caramel2-latents --repo-type dataset --revision "$DATA_REV" --local-dir "$LATENTS_DIR" --exclude "ref_clips/*"
 fi
-SHARD_COUNT=$(ls -1 "$LATENTS_DIR"/shard_*.pt 2>/dev/null | wc -l | tr -d ' ')
+SHARD_COUNT=$(find "$LATENTS_DIR" -maxdepth 1 -type f -name 'shard_*.pt' | wc -l | tr -d ' ')
 if [ "$SHARD_COUNT" != "$EXPECTED_SHARDS" ]; then
   echo "ERROR: Expected $EXPECTED_SHARDS shards in $LATENTS_DIR (rev $DATA_REV), found $SHARD_COUNT" >&2
   exit 1
