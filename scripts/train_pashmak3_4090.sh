@@ -10,11 +10,25 @@
 set -euo pipefail
 
 : "${HF_TOKEN:?Set HF_TOKEN (write token for private xmanii repos)}"
-MODE="${MODE:-smoke}"                      # smoke (100 steps) or pilot (1000 steps)
-CONTINUATION_PROB="${CONTINUATION_PROB:-0.80}"  # match Kaggle Stage 1 winner (0.80 or 0.0)
-MAX_HOURS="${MAX_HOURS:-0.90}"             # hard cap inside a 1-hour rental
+MODE="${MODE:-pilot}"                           # pilot (1000 steps w/ built-in 20-step health gate) or smoke (100 steps)
+CONTINUATION_PROB="${CONTINUATION_PROB:-0.80}"  # match Arm C (0.80) or control (0.0)
+CONTINUATION_SOURCES="${CONTINUATION_SOURCES:-}" # empty = Arm C mixed 9,544 pairs; or e.g. 'mana'
+MAX_HOURS="${MAX_HOURS:-0.90}"                  # hard training cap inside $1 total rental budget
 WORK_DIR="${WORK_DIR:-/tmp/p3_4090}"
 OUT_REPO="${OUT_REPO:-xmanii/pashmak-3-ckpts}"
+SKIP_PIP="${SKIP_PIP:-0}"
+
+echo "=== Pashmak-3 RTX 4090 Launcher ==="
+date -u "+UTC start: %Y-%m-%d %H:%M:%S UTC"
+git rev-parse --short HEAD 2>/dev/null || true
+nvidia-smi --query-gpu=name,memory.total --format=csv
+
+if [ "$SKIP_PIP" != "1" ]; then
+  if ! python -c "import bitsandbytes, huggingface_hub, safetensors, tokenizers, transformers, scipy, soundfile" 2>/dev/null; then
+    echo "Installing pinned training dependencies..."
+    pip -q install -U "huggingface_hub>=0.27" safetensors "tokenizers==0.22.2" "transformers==4.57.6" "scipy>=1.16.0" soundfile pyarrow bitsandbytes
+  fi
+fi
 
 if [ "$MODE" = "smoke" ]; then
   MAX_STEPS=100
@@ -47,8 +61,14 @@ fi
 if [ ! -f "$WORK_DIR/latents/phonemes_pashmak25_g2pv3.jsonl" ]; then
   hf download xmanii/nimruz-caramel2-latents --repo-type dataset --local-dir "$WORK_DIR/latents" --exclude "ref_clips/*"
 fi
+python -c "import os; from huggingface_hub import HfApi; api=HfApi(token=os.environ['HF_TOKEN']); api.create_repo('$OUT_REPO', repo_type='model', private=True, exist_ok=True); assert api.model_info('$OUT_REPO').private; print('Dataset rev:', api.dataset_info('xmanii/nimruz-caramel2-latents').sha)"
 
-echo "Launching RTX 4090 $MODE ($RUN_ID) | continuation_prob=$CONTINUATION_PROB | max_steps=$MAX_STEPS | max_hours=$MAX_HOURS"
+CONT_SRC_ARGS=()
+if [ -n "$CONTINUATION_SOURCES" ]; then
+  CONT_SRC_ARGS=(--continuation-sources "$CONTINUATION_SOURCES")
+fi
+
+echo "Launching RTX 4090 $MODE ($RUN_ID) | continuation_prob=$CONTINUATION_PROB | continuation_sources=${CONTINUATION_SOURCES:-all} | max_steps=$MAX_STEPS | max_hours=$MAX_HOURS"
 python -m train.train_caramel \
   --weights-dir "$WORK_DIR/weights/pashmak2_10444" \
   --data-dir "$WORK_DIR/latents" \
@@ -62,6 +82,7 @@ python -m train.train_caramel \
   --min-hnr 0.70 \
   --max-total-len 640 \
   --continuation-prob "$CONTINUATION_PROB" \
+  "${CONT_SRC_ARGS[@]}" \
   --max-prev-patches 64 \
   --max-adjacent-gap-sec 2.5 \
   --validation-per-source 32 \
@@ -84,3 +105,6 @@ python -m train.train_caramel \
   --max-hours "$MAX_HOURS" \
   --push-to-hub "$OUT_REPO" \
   --hub-prefix "$HUB_PREFIX"
+
+date -u "+UTC finished: %Y-%m-%d %H:%M:%S UTC"
+echo "DONE! Verify latest checkpoint pair in $OUT_REPO/$HUB_PREFIX and DESTROY this Vast.ai instance immediately."

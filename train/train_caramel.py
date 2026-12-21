@@ -151,6 +151,12 @@ def main() -> None:
     parser.add_argument("--extra-res-layers", type=int, default=0, help="Zero-init TransformerBlocks appended to residual_lm")
     parser.add_argument("--enable-style-encoder", action="store_true", help="Attach zero-init 10D ContinuousStyleEncoder to base_lm + LocDiT")
     parser.add_argument("--continuation-prob", type=float, default=0.0, help="Probability of rolling audio-continuation training pairs")
+    parser.add_argument(
+        "--continuation-sources",
+        type=str,
+        default="",
+        help="Optional comma-separated source names allowed for continuation history pairs only (e.g. 'mana'); targets/refs/val stay unchanged",
+    )
     parser.add_argument("--max-prev-patches", type=int, default=64, help="Max previous-chunk audio patches for continuation (64 = 10.24s)")
     parser.add_argument("--max-adjacent-gap-sec", type=float, default=2.5, help="Max inter-utterance gap (seconds) for verified adjacent continuation pairs")
     parser.add_argument("--allow-non-adjacent-continuation", action="store_true", help="Fallback to random same-speaker continuation if no verified adjacent pair exists")
@@ -406,6 +412,7 @@ def main() -> None:
         raise RuntimeError("8-bit AdamW unavailable. Stopping before allocating full optimizer state.")
     scaler = torch.amp.GradScaler("cuda", enabled=use_scaler, init_scale=256.0 if args.health_steps else 65536.0) if device.type == "cuda" else None
 
+    continuation_sources = [s.strip() for s in args.continuation_sources.split(",") if s.strip()]
     effective_batch = args.batch_size * args.grad_accum * world_size
     dataset = CaramelLatentDataset(
         data_dir=args.data_dir,
@@ -426,6 +433,7 @@ def main() -> None:
         max_prev_patches=args.max_prev_patches,
         verified_adjacent_only=not args.allow_non_adjacent_continuation,
         max_adjacent_gap_sec=args.max_adjacent_gap_sec,
+        continuation_sources=continuation_sources,
         phoneme_drop_prob=args.phoneme_drop_prob,
         include_style_vec=(getattr(raw_model, "style_encoder", None) is not None),
     )
@@ -456,6 +464,7 @@ def main() -> None:
             adj_total = sum(1 for i in dataset.index_map if i in adj_map)
             print(
                 f"Verified adjacent continuation (strict={getattr(dataset, 'verified_adjacent_only', True)}, "
+                f"sources={getattr(dataset, 'continuation_sources', None) or 'all'}, "
                 f"gap<={getattr(dataset, 'max_adjacent_gap_sec', 2.5)}s, p={args.continuation_prob:.2f}): "
                 f"{len(adj_map)} unique pairs {adj_by_src} | "
                 f"eligible draws: {adj_500} by step 500, {adj_1000} by step 1000, {adj_total} total",
@@ -514,6 +523,10 @@ def main() -> None:
             "total_items",
             "cont_with_ref",
             "cont_no_ref",
+            "cont_src_mana",
+            "cont_src_yodas2_sidon",
+            "cont_src_nava_yt",
+            "cont_src_other",
             "ref_dropped_budget",
             "hist_dropped_budget",
             "single_with_ref",
@@ -526,6 +539,11 @@ def main() -> None:
             all_rank_stats = {k: int(v) for k, v in zip(stat_keys, vec.tolist())}
         else:
             all_rank_stats = {}
+        cont_draws_by_source = {
+            src: int(all_rank_stats.get(f"cont_src_{src}", 0))
+            for src in ("mana", "yodas2_sidon", "nava_yt", "other")
+            if int(all_rank_stats.get(f"cont_src_{src}", 0)) > 0
+        }
         if not is_main:
             return
         ckpt_path = args.out_dir / f"ckpt_step_{cur_step:06d}.safetensors"
@@ -553,9 +571,11 @@ def main() -> None:
                     "extra_base_layers": args.extra_base_layers,
                     "extra_res_layers": args.extra_res_layers,
                     "continuation_prob": args.continuation_prob,
+                    "continuation_sources": getattr(dataset, "continuation_sources", []),
                     "max_prev_patches": args.max_prev_patches,
                     "verified_adjacent_only": getattr(dataset, "verified_adjacent_only", True),
                     "adjacent_pairs_by_source": getattr(dataset, "adjacent_counts_by_source", {}),
+                    "cont_draws_by_source_all_ranks": cont_draws_by_source,
                     "dataset_runtime_stats_all_ranks": all_rank_stats,
                     "phoneme_drop_prob": args.phoneme_drop_prob,
                     "elapsed_h": round((time.monotonic() - t_start) / 3600.0, 3),

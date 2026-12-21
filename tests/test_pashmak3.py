@@ -546,3 +546,67 @@ def test_count_audio_patches_and_bounded_continuation_cap():
     assert _count_audio_patches(np.zeros((1, 260, 64), dtype=np.float32)) == 65
     assert _count_audio_patches(np.zeros((160, 64), dtype=np.float32)) == 40
     assert _count_audio_patches(np.zeros((1, 48, 4, 64), dtype=np.float32)) == 48
+
+
+def test_continuation_sources_history_only_filter_and_counters(tmp_path):
+    """Verify --continuation-sources restricts ONLY prev history pairs while preserving all target/ref/replay items."""
+    import json
+    from train.dataset import CaramelLatentDataset, build_verified_adjacent_prev
+
+    items = [
+        {"id": "mana:5-1.wav", "source": "mana", "speaker": "mana:spk0", "lang": "fa", "text": "سلام یک", "hnr": 0.85, "latents": torch.zeros((12, 4, 64), dtype=torch.float16)},
+        {"id": "mana:5-2.wav", "source": "mana", "speaker": "mana:spk0", "lang": "fa", "text": "سلام دو", "hnr": 0.85, "latents": torch.zeros((14, 4, 64), dtype=torch.float16)},
+        {"id": "mana:9-1.wav", "source": "mana", "speaker": "mana:spk0", "lang": "fa", "text": "سلام سه", "hnr": 0.85, "latents": torch.zeros((10, 4, 64), dtype=torch.float16)},
+        {"id": "yodas2_sidon:fa:1:0", "source": "yodas2_sidon", "lang": "fa", "text": "یوداس یک", "hnr": 0.80, "latents": torch.zeros((12, 4, 64), dtype=torch.float16), "provenance": {"recording_id": "v1", "start_sec": 0.0, "end_sec": 2.0}},
+        {"id": "yodas2_sidon:fa:1:1", "source": "yodas2_sidon", "lang": "fa", "text": "یوداس دو", "hnr": 0.80, "latents": torch.zeros((12, 4, 64), dtype=torch.float16), "provenance": {"recording_id": "v1", "start_sec": 2.5, "end_sec": 4.5}},
+        {"id": "nava_yt:abcdef01-16000-48000", "source": "nava_yt", "lang": "fa", "text": "نوا یک", "hnr": 0.80, "latents": torch.zeros((12, 4, 64), dtype=torch.float16)},
+        {"id": "nava_yt:abcdef01-64000-96000", "source": "nava_yt", "lang": "fa", "text": "نوا دو", "hnr": 0.80, "latents": torch.zeros((12, 4, 64), dtype=torch.float16)},
+        {"id": "replay_00000", "source": "caramel2_replay", "speaker": "caramel-2-female", "lang": "en", "text": "Hello world.", "hnr": 0.80, "latents": torch.zeros((10, 4, 64), dtype=torch.float16)},
+    ]
+
+    adj_all, cnt_all = build_verified_adjacent_prev(items)
+    assert cnt_all == {"mana": 1, "yodas2_sidon": 1, "nava_yt": 1}
+    adj_mana, cnt_mana = build_verified_adjacent_prev(items, allowed_sources=["mana"])
+    assert adj_mana == {1: 0}
+    assert cnt_mana == {"mana": 1}
+
+    torch.save(items, tmp_path / "shard_00000.pt")
+    tok_path = Path("weights/caramel-2/tokenizer.json")
+    if not tok_path.exists():
+        return
+    ds_all = CaramelLatentDataset(
+        data_dir=tmp_path,
+        tokenizer_path=tok_path,
+        coverage=True,
+        schedule_size=16,
+        schedule_seed=42,
+        continuation_prob=1.0,
+        ref_audio_prob=1.0,
+        pause_splice_prob=0.0,
+    )
+    ds_mana = CaramelLatentDataset(
+        data_dir=tmp_path,
+        tokenizer_path=tok_path,
+        coverage=True,
+        schedule_size=16,
+        schedule_seed=42,
+        continuation_prob=1.0,
+        continuation_sources=["mana"],
+        ref_audio_prob=1.0,
+        pause_splice_prob=0.0,
+    )
+    # Targets, schedule, and speaker pools must be 100% identical
+    assert len(ds_mana.items) == len(ds_all.items) == len(items)
+    assert ds_mana.index_map == ds_all.index_map
+    assert ds_mana.adjacent_counts_by_source == {"mana": 1}
+    assert ds_all.adjacent_counts_by_source == {"mana": 1, "yodas2_sidon": 1, "nava_yt": 1}
+
+    for i in range(len(ds_mana)):
+        _ = ds_mana[i]
+    st = ds_mana.runtime_stats
+    assert st["total_items"] == 16
+    assert st["cont_src_mana"] > 0
+    assert st["cont_src_yodas2_sidon"] == 0
+    assert st["cont_src_nava_yt"] == 0
+    assert st["cont_src_other"] == 0
+    assert st["cont_with_ref"] + st["cont_no_ref"] == st["cont_src_mana"]

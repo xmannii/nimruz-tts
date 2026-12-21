@@ -197,6 +197,7 @@ def build_verified_adjacent_prev(
     max_prev_patches: int = 64,
     max_pair_patches: int = 170,
     nava_sample_rate: float = 16000.0,
+    allowed_sources: Optional[Sequence[str]] = None,
 ) -> Tuple[Dict[int, int], Dict[str, int]]:
     """Build deterministic `cur_idx -> prev_idx` map for verified consecutive same-recording clips.
 
@@ -206,13 +207,17 @@ def build_verified_adjacent_prev(
     - `yodas2_sidon`: same `recording_id`, `utt_cur == utt_prev + 1`, and `-0.2 <= gap <= max_gap_sec`.
     - `nava_yt`: same video hash (`nava_yt:<hash>-<start>-<end>`) with `-0.2 <= gap <= max_gap_sec`.
     Never pairs shuffled sources (`neyshekar`, `cv22_sidon`, `caramel2_replay`).
+    When `allowed_sources` is non-empty, restricts ONLY continuation pairs to those sources.
     """
+    allowed = {s.strip() for s in allowed_sources if s and s.strip()} if allowed_sources else None
     mana_docs: Dict[int, List[Tuple[int, int]]] = defaultdict(list)
     yodas_recs: Dict[str, List[Tuple[float, float, int, int]]] = defaultdict(list)
     nava_vids: Dict[str, List[Tuple[int, int, int]]] = defaultdict(list)
 
     for idx, row in enumerate(items):
         src = str(row.get("source") or "")
+        if allowed is not None and src not in allowed:
+            continue
         cid = str(row.get("id") or "")
         if src == "mana":
             m = _MANA_ID_RE.match(cid)
@@ -381,6 +386,7 @@ class CaramelLatentDataset(Dataset):
         max_prev_patches: int = 64,
         verified_adjacent_only: bool = True,
         max_adjacent_gap_sec: float = 2.5,
+        continuation_sources: Optional[Sequence[str]] = None,
         phoneme_drop_prob: float = 0.0,
         include_style_vec: bool = False,
     ):
@@ -397,6 +403,7 @@ class CaramelLatentDataset(Dataset):
         self.max_prev_patches = int(max_prev_patches)
         self.verified_adjacent_only = bool(verified_adjacent_only)
         self.max_adjacent_gap_sec = float(max_adjacent_gap_sec)
+        self.continuation_sources = sorted({s.strip() for s in (continuation_sources or ()) if s and s.strip()})
         self.phoneme_drop_prob = float(phoneme_drop_prob)
         self.include_style_vec = bool(include_style_vec)
         self.corpus_prosody_stats: Optional[Dict[str, Tuple[float, float]]] = None
@@ -406,6 +413,10 @@ class CaramelLatentDataset(Dataset):
             "total_items": 0,
             "cont_with_ref": 0,
             "cont_no_ref": 0,
+            "cont_src_mana": 0,
+            "cont_src_yodas2_sidon": 0,
+            "cont_src_nava_yt": 0,
+            "cont_src_other": 0,
             "ref_dropped_budget": 0,
             "hist_dropped_budget": 0,
             "single_with_ref": 0,
@@ -511,6 +522,7 @@ class CaramelLatentDataset(Dataset):
             max_gap_sec=self.max_adjacent_gap_sec,
             max_prev_patches=self.max_prev_patches,
             max_pair_patches=170,
+            allowed_sources=self.continuation_sources or None,
         )
 
         has_core_sources = PASHMAK_MIX.keys() <= counts.keys()
@@ -576,6 +588,8 @@ class CaramelLatentDataset(Dataset):
         if idx in self.adjacent_prev:
             return self.adjacent_prev[idx]
         if self.verified_adjacent_only:
+            return None
+        if self.continuation_sources and self.items[idx].get("source") not in self.continuation_sources:
             return None
         key = speaker_key(self.items[idx])
         if key is None:
@@ -740,6 +754,12 @@ class CaramelLatentDataset(Dataset):
                 self.runtime_stats["cont_with_ref"] += 1
             else:
                 self.runtime_stats["cont_no_ref"] += 1
+            prev_src = str(self.items[prev_idx].get("source") or "") if prev_idx is not None else ""
+            src_key = f"cont_src_{prev_src}"
+            if src_key in self.runtime_stats:
+                self.runtime_stats[src_key] += 1
+            else:
+                self.runtime_stats["cont_src_other"] += 1
         else:
             if ref_patches is not None:
                 self.runtime_stats["single_with_ref"] += 1

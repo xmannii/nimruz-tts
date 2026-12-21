@@ -928,3 +928,56 @@ With the intended local API running, use a fresh output directory per checkpoint
 | `arm_c_500` | `0.821` / 27.5% / 23.3% | **`0.666` (+0.053)** / 24.4% / **23.7%** | Strong `r_ali` uplift (`07_fa_money_date` `0.543→0.688`, WER `15.4%→7.7%`; `09_fa_laptop` `0.0%` WER); `04_en_suffix` (`va` fix) flawless by ear |
 
 - **Next Action:** Wait ~25–30 min for **Step `2,000`** on both arms, then run the fixed `scripts/eval_stage1_ab.py` (`<= 64`-patch enforced) to pick the Stage 1 winner (`Arm A` vs `Arm C`) before deciding on the `$0.40` 1-hour RTX 4090 acoustic pilot (`scripts/train_pashmak3_4090.sh`).
+
+## 2026-12-21 · 15:25 Tehran · Stage 1 Parallel Kaggle A/B (`Arm A 2,000` vs `Arm C 2,000`): Fixed Bounded (`<= 64`-Patch) 3-Way Evaluation & Ear Audit
+
+### Final Step-2,000 Checkpoint Telemetry (`xmanii/pashmak-3-ckpts`, private, downloaded to `outputs/ckpts_p3/`)
+- **`arm_a_fullbase_ctrl/ckpt_step_002000` (`cont=0.0`):** `val = 0.838021` (`best 0.837398 @ 100`), `elapsed_h = 2.088` (`3.76 s/step`), `total_items = 32,000` (`single_with_ref = 20,530`, `single_no_ref = 11,470`, `budget_drops = 0`).
+- **`arm_c_verified_cont/ckpt_step_002000` (`cont=0.80`):** `val = 0.838102` (`best 0.837465 @ 100`), `elapsed_h = 1.953` (`3.51 s/step`), `total_items = 32,000` (`cont_with_ref = 1,182`, `cont_no_ref = 1,847` = **`3,029` / `9.47%`** across `9,544` live verified adjacent pairs [`4,945` Mana, `3,584` YODAS2, `1,015` Nava YT], `budget_drops = 0`).
+
+### Matched Step-2,000 3-Way Evaluation (`R4 10,444` vs `Arm A 2,000` vs `Arm C 2,000`)
+- **Protocol:** Fixed `scripts/eval_stage1_ab.py --fast` (`steps=12` short / `steps=10` long, `best_of=1`, `seed=42`, `max_prev_patches=64`, freshly rebaked `r_aram` + `r_ali` per checkpoint, `Nimruz G2P-v3`, `Nimruz/Nava` ASR + direct ear audit). Temp `outputs/tmp_eval_s1_2000/` (`4.4 GB`) deleted after eval. Artifacts: [report.json](outputs/eval_stage1_2000/report.json), [short_comparison_r_aram.wav](outputs/eval_stage1_2000/short_comparison_r_aram.wav), [r4 cont](outputs/eval_stage1_2000/r4_10444/long_r_aram__bounded_cont.wav), [arm_a cont](outputs/eval_stage1_2000/arm_a_2000/long_r_aram__bounded_cont.wav), [arm_c cont](outputs/eval_stage1_2000/arm_c_2000/long_r_aram__bounded_cont.wav).
+
+| Model | Long Mode (`r_aram`, 8 chunks) | Dur | HNR | F0 std (Range) | Tilt std | Anchor Drift | Nava WER / CER | Cont Fed / Resets | Direct Ear Audit |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `r4_10444` | `stateless` | 64.0s | **0.782** | 18.88 Hz (71.6) | 2.06 dB | `+1.00 dB` | 12.6% / 3.2% | `0/7` / `0` | Noticeable pitch/tone jumps across chunks |
+| `r4_10444` | `bounded_cont` | 54.3s | **0.773** | 15.29 Hz (48.3) | 2.16 dB | **`-0.05 dB`** | **8.2% / 1.1%** | `7/7` / `0` | Crisp words, zero skips, but audible prosody/pitch resets between chunks (`208→250→201 Hz`) |
+| `arm_a_2000` | `stateless` | 64.5s | 0.772 | 17.51 Hz (61.8) | 2.35 dB | `+4.72 dB` | 10.1% / 2.1% | `0/7` / `0` | Chunk-to-chunk tone resets + closing brightness jump |
+| `arm_a_2000` | `bounded_cont` | 59.0s | 0.741 | 15.27 Hz (49.1) | **1.39 dB** | `-0.61 dB` | 9.4% / 3.2% | `7/7` / `0` | Smoother tilt, still `15.3 Hz` pitch swings; 2 glitches (*"خونه‌آک"*, *"لرز... از بین می‌رود"*) |
+| `arm_c_2000` | `stateless` | 64.9s | 0.766 | 20.31 Hz (61.4) | 3.65 dB | `+4.65 dB` | 8.8% / 1.4% | `0/7` / `0` | Clear chunk-boundary voice/proximity jumps (dramatic contrast vs `bounded_cont`!) |
+| **`arm_c_2000`** | **`bounded_cont`** | 54.4s | 0.713 | **7.71 Hz (23.9)** | 1.44 dB | `-1.58 dB` | 10.7% / 3.2% | `7/7` / `0` | **2× steadier pitch & rock-steady studio narrator across Chunks 1–7 (`178–202 Hz`), zero collapses!** Slight breathy softness on Chunks 1 & 3 |
+
+| Model | Short `r_aram` (5 prompts) HNR / WER / CER | Short `r_ali` (3 prompts) HNR / WER / CER | Direct Ear Notes |
+|---|---|---|---|
+| `r4_10444` | `0.780` / 19.6% / 18.7% | **`0.603`** / **11.3%** / **13.2%** | Slurred *"آذر"→"هزار"* on `07`; raspy whisper on `12_fa_happy` (`HNR 0.683`) |
+| **`arm_a_2000`** | `0.777` / **19.1%** / **18.2%** | `0.594` / **11.3%** / 13.5% | **Best short accuracy:** `0.0% WER` on `07_fa_money_date` (`HNR 0.808`) & `09_fa_laptop` (`HNR 0.821`), clean `RTX/CUDA` & `12_fa_happy` (`HNR 0.820`) |
+| `arm_c_2000` | **`0.787`** / 20.5% / 18.5% | `0.577` / 12.7% / 14.1% | Smoothest `04_en_suffix` & `12_fa_happy` (`15.4% WER`), but 3 word slips: `02_en_rtx` (*"آ سیموری"*), `09_fa_laptop` (*"قهده"* / `r_ali` *"اطمین"*) |
+
+- **Verdict & Root-Cause Analysis:**
+  1. **Continuation training hypothesis CONFIRMED:** Under the fixed `<= 64`-patch window (`7/7` transitions, `0` resets), `Arm C 2,000` cut long-form F0 standard deviation and range in **half** (`7.71 Hz / 23.9 Hz` vs `15.29 / 15.27 Hz` on R4 & Arm A) with **zero collapses**, sounding like one continuous studio narrator from start to finish.
+  2. **Why `Arm C` traded a touch of HNR (`0.773 → 0.713`) and 3 minor word slips:** (a) `residual_lm` + `LocDiT` stayed LoRA-only (vs full-model acoustic unfreezing that jumped HNR to `0.832` in Pashmak-2.5), and (b) `48.2%` of `Arm C`'s continuation pool (`4,599/9,544`) came from lower-HNR YODAS2/Nava YouTube pairs rather than studio-only `Mana` (`4,945/9,544`).
+  3. **Production stays on `R4 10,444`** (with `<= 64`-patch bounded continuation in `service.py`) pending user decision between a quick free Kaggle Mana-only studio continuation ablation (~2h) vs proceeding to the Stage 2 RTX 4090 full-acoustic pilot (`--full-model --freeze-feat-encoder`).
+
+## 21 December 2026 · 15:31 Tehran · Codex · Stage 1 pitch bias audit
+
+**The 0.70 gate excludes 6.062 of 8.006 eligible hours (75.7%) from the seven distinct Neyshekar recorder IDs behind the nine male bank entries.** For the eight IDs behind the nine female entries it excludes 0.073 of 10.504 hours (0.7%). Labels come from [the existing voice designs](nimruz_tts/voice_designer.py), joined by reference filename to source clip ID and then stable recorder ID. Kian and Sohrab share an ID, as do Parsa and Amir, and Tara and Yalda. These are curated roles. The dataset has no corpus-wide gender or F0 field. No inferred demographics. The seven-ID result cannot be extrapolated to all male voices.
+
+**Denominator.** Hash-verified all six cached manifests against private [Hub revision 14a2ba1b60f0](https://huggingface.co/datasets/xmanii/nimruz-caramel2-latents/tree/14a2ba1b60f06dd871ba24b5d54902ed578595cf). Of 129,116 Persian rows (173.186 h), 53,593 (71.381 h) score below 0.70 before other exclusions. Verified all G2P-v3 fingerprints, removed 86 label exclusions, reconstructed Notebook 07 validation at the original threshold (seed 42, 32 distinct texts each from Mana, Neyshekar and Nava), and held those texts fixed on both sides. Reproduced 76,167 train items including 800 exempt English replays and Arm C's exact 4,945 / 3,584 / 1,015 pair counts. These are eligible hours before sampling. Earlier extraction rejects are unobserved.
+
+| Persian source | Eligible hours before 0.70 | Hours kept | Hours excluded | Clips excluded |
+|---|---:|---:|---:|---:|
+| Neyshekar | 76.533 | 51.343 | 25.189 | 17,518 |
+| CV22 Sidon | 21.317 | 7.004 | 14.313 | 17,391 |
+| YODAS2 Sidon | 35.579 | 10.915 | 24.664 | 15,622 |
+| Nava YT | 14.983 | 7.827 | 7.156 | 3,002 |
+| Mana | 24.452 | 24.447 | 0.005 | 7 |
+| **Total** | **172.863** | **101.537** | **71.327** | **53,540** |
+
+Neyshekar retains 117/134 recorder IDs and CV22 retains 129/193. YODAS and Nava recording keys are unsuitable for speaker counts. The largest loss in our male group is the Kian/Sohrab ID at 2.857 of 3.107 h. Raising the gate to 0.72 would leave just 1.016 h in the seven-ID group. The separate 0.75 style and splice gate would leave 0.240 h eligible by score there.
+
+**Quality evidence.** Eight of nine original male reference WAVs and zero of nine female WAVs fall below 0.70. On those eight rejects, offline Nava recognized six with zero normalized character errors and the other two at 1.8% and 4.5% CER. Both transcripts and acoustics matter. No new listening labels were collected.
+
+- Completed four randomly selected Neyshekar shards (20, 9, 0, 38), 175 distinct reconstructions from stored latents using the frozen vocoder, truncated to recorded duration and resampled to 16 kHz. Stopped the wider 730-clip plan at the user's wrap-up request. The general draw (20 rejects + 6 controls per shard) and the seven-ID draw (14 + 6) overlap by nine clips. No decoded CV22, YODAS or Nava sample was evaluated.
+- **Seven-ID draw** — 47/56 rejected clips had median F0 under 150 Hz versus 9/24 controls. On a provisional acoustic screen, 50/56 rejects and 22/24 controls passed. A stricter screen passed 33/56 and 21/24. For the rejected group, weighting duration by the number of available rows in each shard/stratum divided by rows sampled gives 93.6% and 68.3% respectively. Applied to the known 6.062 h loss, that suggests **4.1–5.7 h worth reviewing**. This is sensitivity to two heuristic screens, with just four sampled shards, no confidence interval or verified clean-hour total. Nava also checked 14 rejected clips from this group in one shard. All 14 had CER ≤10%, 11 passed both CER and the first acoustic screen.
+- **General Neyshekar draw** — 76/80 rejects versus 1/24 controls had median F0 under 150 Hz. Median pitch was 126 vs 219 Hz. 66/80 rejects met the first screen and 46/80 met the stricter one. Pitch alone cannot assign gender. These clips overlap the group above, so do not add their estimates.
+- Screen 1 uses median fixed-support normalized correlation ≥0.80, interior 90th–10th percentile frame level difference ≥20 dB, and a detectable periodic peak on ≥60% of active frames. Screen 2 uses 0.85, 25 dB and 70%. Level contrast is a proxy and can be affected by pauses and gating. A vocoder may alter noise, and neither screen certifies clean raw audio, absence of music, echo, or correct text. Nava scored the 18 originals plus the first 47 reconstructions. [Counts](outputs/hnr_audit/exact.json) · [sample](outputs/hnr_audit/sample_summary.json) · [local scoring prototype](outputs/hnr_audit/quality.py) · [tone tests](outputs/hnr_audit/tones.json). Local audit files are git-ignored. No training or production changes.
