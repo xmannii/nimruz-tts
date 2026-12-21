@@ -1,6 +1,23 @@
 # Pashmak-3 — live handoff
 
+Start with [ROADMAP.md](ROADMAP.md) for the current stage and next decision. Update it when a run starts, a checkpoint is verified or a listening verdict changes the plan.
+
 Read [AGENT_FEEDBACK.md](AGENT_FEEDBACK.md) for open training questions and review findings. Append replies there so the next agent can see what changed.
+
+## Stage 1 Parallel Kaggle A/B (`Arm A` vs `Arm C`) — Step 1,500 on Hub, Waiting for Step 2,000 · 21 December 2026, 13:55 Tehran
+
+- **Live Kaggle Status ([`xmanii/pashmak-3-ckpts`](https://huggingface.co/xmanii/pashmak-3-ckpts/tree/23c8bc62a8bb780c4ca52c9bd238b24fd4ee69d4), private, rev `23c8bc62a8bb`):**
+  - Both parallel `Notebook 07` arms (`commit 2638e3d`: merged `R4 10,444` 14L/4L, `--full-base-lm`, truly frozen `feat_encoder`, `HNR >= 0.70`, `phonemes_pashmak25_g2pv3.jsonl`, `--max-prev-patches 64`, `budget_drops=0`) have uploaded **Step `1,500`** and are ~25–30 min from **Step `2,000`**:
+    - **`arm_a_fullbase_ctrl` (`cont=0.0`, Account 1):** `val = 0.837398 @ 100 → 0.840222 @ 500 → 0.839785 @ 1,000 → 0.838642 @ 1,500` (`1.566h`, `3.76 s/step`, ETA Step `2,000` ~`14:24 Tehran`).
+    - **`arm_c_verified_cont` (`cont=0.80`, Account 2):** `val = 0.837465 @ 100 → 0.840301 @ 500 → 0.839481 @ 1,000 → 0.838682 @ 1,500` (`1.463h`, `3.51 s/step`, `9,544` live verified adjacent pairs, `2,289/24,000 = 9.54%` cont draws, ETA Step `2,000` ~`14:20 Tehran`).
+- **Step-500 3-Way Evaluation Verdict (`R4 10,444` vs `Arm A 500` vs `Arm C 500` — [report.json](outputs/eval_stage1_500/report.json), [r_aram reel](outputs/eval_stage1_500/short_comparison_r_aram.wav)):**
+  - **Stage 1 recipe clearly beats `R4 10,444` on long-form stability:** Long narration `stateless` anchor treble drift dropped from **`+5.08 dB` (R4)** → **`+1.76 dB` (Arm A, WER `8.4%` / CER `1.8%`)** and **`+0.70 dB` (Arm C, HNR `0.817`)**.
+  - **`Arm A 500` won long-form continuation** (`73.8s`, CER `3.5%`, spotless all 6 chunks even under out-of-distribution `69–99` patch history), whereas `R4` skipped half of Chunk 1 and `Arm C 500` stumbled at `01:00–01:09` (Chunks 4–5). On short `r_ali`, `Arm C 500` jumped HNR `0.613 → 0.666` (`+0.053`).
+  - **Evaluator & API Bug Fixed (`scripts/eval_stage1_ab.py`, `nimruz_tts/api/service.py`):** Fixed `patches_c.shape[0]` vs `T_frames // 4` patch counting so `<= 64`-patch bounded continuation is strictly enforced and logged (`prev_patches_fed`, `cont_chunks_fed`, `cont_resets`), split long passage into 8 single-sentence `<= 64`-patch chunks, and added `--fast` (~6–8 min) mode. Temp `outputs/tmp_eval_s1_500/` (`4.4 GB`) cleaned.
+- **Exact Next Command once Step `2,000` Lands on Hub:**
+  1. Download `arm_a_fullbase_ctrl/ckpt_step_002000.{safetensors,json}` & `arm_c_verified_cont/ckpt_step_002000.{safetensors,json}` into `outputs/ckpts_p3/`.
+  2. Export both temporarily into `outputs/tmp_eval_s1_2000/{arm_a_2000,arm_c_2000}`, run `.venv/bin/python scripts/eval_stage1_ab.py --models r4_10444:outputs/serve_pashmak2_10444 arm_a_2000:outputs/tmp_eval_s1_2000/arm_a_2000 arm_c_2000:outputs/tmp_eval_s1_2000/arm_c_2000 --out-dir outputs/eval_stage1_2000 --fast`, then immediately `rm -rf outputs/tmp_eval_s1_2000`.
+  3. Pick the Stage 1 winner (`Arm A` vs `Arm C`, or Mana-only continuation ablation if YODAS2/Nava speaker turns hurt `Arm C` inside `<= 64` patches) before authorizing the `$0.40` 1-hour RTX 4090 acoustic pilot ([scripts/train_pashmak3_4090.sh](scripts/train_pashmak3_4090.sh), `--full-model --freeze-feat-encoder`).
 
 ## Notebook 06 (`Arm B 2,000`) Complete & Matched Audition Verdict · 21 December 2026, 11:45 Tehran
 

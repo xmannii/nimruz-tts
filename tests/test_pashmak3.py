@@ -533,3 +533,16 @@ def test_full_model_freeze_feat_encoder_mixed_dtype_step():
     assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.base_lm.parameters())
     assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.residual_lm.parameters())
     assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.feat_decoder.estimator.parameters())
+
+
+def test_count_audio_patches_and_bounded_continuation_cap():
+    """Verify exact patch counting across (1, T, 64), (T, 64), (1, P, 4, 64) and <=64-patch cap in TTSService."""
+    import numpy as np
+    from nimruz_tts.api.service import MAX_CONT_PREV_PATCHES, _count_audio_patches
+
+    assert MAX_CONT_PREV_PATCHES == 64
+    assert _count_audio_patches(None) == 0
+    assert _count_audio_patches(np.zeros((1, 256, 64), dtype=np.float32)) == 64
+    assert _count_audio_patches(np.zeros((1, 260, 64), dtype=np.float32)) == 65
+    assert _count_audio_patches(np.zeros((160, 64), dtype=np.float32)) == 40
+    assert _count_audio_patches(np.zeros((1, 48, 4, 64), dtype=np.float32)) == 48

@@ -28,7 +28,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from nimruz_tts.api.audio import stitch_audio_chunks
 from nimruz_tts.api.backends.mlx_backend import MLXTTSBackend
-from nimruz_tts.eval_bench import compute_hnr, compute_wer_cer
+from nimruz_tts.eval_bench import compute_hnr, wer_cer
 from nimruz_tts.g2p_negara import NegaraG2P
 
 SR = 48000
@@ -50,41 +50,59 @@ SHORT_PROMPTS: List[Tuple[str, str, str]] = [
 ]
 
 ANCHOR_SENTENCE = (
-    "امروز هوای تهران صاف و خنک است و بهترین زمان برای قدم زدن در پارک و گوش دادن به یک کتاب صوتی آرامش‌بخش به شمار می‌رود."
+    "امروز هوای تهران صاف و خنک است و بهترین زمان برای قدم زدن در پارک و گوش دادن به یک کتاب صوتی است."
 )
 
+# 8 single-sentence chunks (~6-9s each, ~38-58 patches <= 64) so every transition genuinely
+# exercises bounded <=64-patch in-distribution continuation rather than resetting or overflowing.
 LONG_PASSAGE_CHUNKS: List[str] = [
     ANCHOR_SENTENCE,
-    "در سال‌های اخیر، فناوری تبدیل متن به گفتار پیشرفت شگفت‌انگیزی کرده است. مدل‌های قدیمی معمولاً لحنی خشک و تکراری داشتند و پس از چند جمله، شنونده خیلی زود خسته می‌شد.",
-    "اما امروز پژوهشگران روی حفظ پیوستگی صدا، تنفس طبیعی و تغییر درست آهنگ جمله تمرکز کرده‌اند تا روایت طولانی دقیقاً مانند یک گوینده‌ی واقعی در استودیو به گوش برسد.",
-    "یکی از چالش‌های مهم در زبان فارسی، تلفظ دقیق کسره‌ی اضافه، اعداد چندرقمی و ترکیب واژه‌های علمی با جملات محاوره‌ای است که بدون درک درست بافت متن به‌سختی حل می‌شود.",
-    "وقتی کیفیت ضبط مرجع بالا باشد و مدل بتواند حال‌وهوای جمله‌ی قبلی را به خاطر بسپارد، دیگر شاهد پرش ناگهانی لحن یا خفه شدن صدا در میانه‌ی داستان نخواهیم بود.",
+    "در سال‌های اخیر، فناوری تبدیل متن به گفتار پیشرفت شگفت‌انگیزی کرده است.",
+    "مدل‌های قدیمی معمولاً لحنی خشک و تکراری داشتند و پس از چند جمله، شنونده خیلی زود خسته می‌شد.",
+    "اما امروز پژوهشگران روی حفظ پیوستگی صدا، تنفس طبیعی و تغییر درست آهنگ جمله تمرکز کرده‌اند.",
+    "هدف اصلی این است که روایت طولانی دقیقاً مانند یک گوینده‌ی واقعی در استودیو به گوش برسد.",
+    "یکی از چالش‌های مهم در زبان فارسی، تلفظ دقیق کسره‌ی اضافه، اعداد چندرقمی و واژه‌های علمی است.",
+    "وقتی کیفیت ضبط مرجع بالا باشد و مدل حال‌وهوای جمله‌ی قبلی را به خاطر بسپارد، پرش ناگهانی لحن از بین می‌رود.",
     ANCHOR_SENTENCE,
 ]
 
+FAST_SHORT_INDICES_ARAM = [1, 2, 4, 6, 8]  # 02_en_rtx, 04_en_suffix, 07_fa_money_date, 09_fa_laptop, 12_fa_happy
+FAST_SHORT_INDICES_ALI = [2, 4, 6]  # 04_en_suffix, 07_fa_money_date, 09_fa_laptop
 
-def rebake_two_voices(model_dir: Path, vae_ckpt: Path) -> Path:
-    """Rebake r_aram and r_ali strictly against `model_dir` weights (zero stale KV caches)."""
+
+def count_audio_patches(patches: np.ndarray | None, patch_size: int = 4) -> int:
+    """Return actual Caramel-2 audio patch count from raw frames (1, T, 64) / (T, 64) or packed (1, P, 4, 64)."""
+    if patches is None:
+        return 0
+    arr = np.asarray(patches)
+    if arr.size == 0:
+        return 0
+    if arr.ndim == 4:
+        return int(arr.shape[1])
+    if arr.ndim == 3:
+        return int(arr.shape[1] // patch_size)
+    if arr.ndim == 2:
+        return int(arr.shape[0] // patch_size)
+    return 0
+
+
+def rebake_two_voices(model_dir: Path, vae_ckpt: Path, out_path: Path) -> Path:
+    """Rebake r_aram and r_ali strictly against `model_dir` weights into `out_path` (never mutates model_dir)."""
     import torch
     from safetensors.torch import save_file
+    from nimruz_tts.bake_voices import bake_single_voice, load_audio_16k
     from nimruz_tts.model_torch import CaramelTorchModel
     from nimruz_tts.vae_encoder import AudioVAEV2Encoder
-    from scripts.bake_voices import bake_voice_kv
 
-    out_path = model_dir / "voices.safetensors"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     vae = AudioVAEV2Encoder.from_checkpoint(vae_ckpt, device="cpu")
     model = CaramelTorchModel.from_pretrained(model_dir, device="cpu", dtype=torch.float32)
     tensors: Dict[str, torch.Tensor] = {}
     for vname, wav_p in MASTERED_REFS.items():
-        wav, sr = sf.read(wav_p, dtype="float32")
-        if wav.ndim > 1:
-            wav = wav.mean(axis=1)
-        if sr != 16000:
-            wav = resample_poly(wav, 16000, sr).astype(np.float32)
-        patches = vae.encode_patches(wav)
-        kv = bake_voice_kv(model, patches)
+        wav_16k = load_audio_16k(wav_p)
+        kv = bake_single_voice(model, vae, wav_16k)
         for k, t in kv.items():
-            tensors[f"{vname}.{k}"] = t.to(torch.bfloat16).contiguous()
+            tensors[f"{vname}.{k}"] = t.contiguous()
     save_file(tensors, str(out_path))
     del model, vae
     gc.collect()
@@ -167,13 +185,20 @@ def main() -> None:
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--g2p-dir", type=Path, default=REPO_ROOT / "weights/nimruz-g2p-v3")
     ap.add_argument("--vae-ckpt", type=Path, default=REPO_ROOT / "weights/voxcpm2-vae/audiovae.pth")
-    ap.add_argument("--steps", type=int, default=14)
-    ap.add_argument("--long-steps", type=int, default=12)
-    ap.add_argument("--best-of", type=int, default=2)
+    ap.add_argument("--steps", type=int, default=None)
+    ap.add_argument("--long-steps", type=int, default=None)
+    ap.add_argument("--best-of", type=int, default=None)
+    ap.add_argument("--fast", action="store_true", help="Fast ~6-8 min pass: 5+3 key short prompts, best_of=1, steps=12/10, full 8-chunk long narration")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--max-prev-patches", type=int, default=64)
     ap.add_argument("--skip-rebake", action="store_true")
     args = ap.parse_args()
+    if args.steps is None:
+        args.steps = 12 if args.fast else 14
+    if args.long_steps is None:
+        args.long_steps = 10 if args.fast else 12
+    if args.best_of is None:
+        args.best_of = 1 if args.fast else 2
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     model_specs: List[Tuple[str, Path]] = []
@@ -193,33 +218,42 @@ def main() -> None:
 
     for mname, mdir in model_specs:
         print(f"\n================ MODEL: {mname} ({mdir}) ================", flush=True)
-        if not args.skip_rebake:
-            print(f"[{mname}] Rebaking r_aram + r_ali fresh...", flush=True)
-            rebake_two_voices(mdir, args.vae_ckpt)
+        voices_out = args.out_dir / f"voices_{mname}.safetensors"
+        if not voices_out.exists() and not args.skip_rebake:
+            print(f"[{mname}] Rebaking r_aram + r_ali fresh -> {voices_out.name}...", flush=True)
+            rebake_two_voices(mdir, args.vae_ckpt, voices_out)
+        elif voices_out.exists():
+            print(f"[{mname}] Reusing freshly rebaked {voices_out.name}", flush=True)
 
-        backend = MLXTTSBackend(weights_dir=mdir, voices_path=mdir / "voices.safetensors")
-        backend.load()
+        backend = MLXTTSBackend(weights_dir=mdir, voices_path=voices_out)
         m_out = args.out_dir / mname
         m_out.mkdir(parents=True, exist_ok=True)
 
-        # Short suite across r_aram (all 9) + r_ali (first 5)
+        # Short suite across r_aram + r_ali
+        aram_indices = FAST_SHORT_INDICES_ARAM if args.fast else list(range(len(SHORT_PROMPTS)))
+        ali_indices = FAST_SHORT_INDICES_ALI if args.fast else [0, 1, 2, 4, 6]
         report["short"][mname] = {}
-        for voice, subset in (("r_aram", list(range(len(SHORT_PROMPTS)))), ("r_ali", [0, 1, 2, 4, 6])):
+        for voice, subset in (("r_aram", aram_indices), ("r_ali", ali_indices)):
             for idx in subset:
                 pid, tone, raw = SHORT_PROMPTS[idx]
                 ph = short_phs[idx]
-                t0 = time.perf_counter()
-                audio, sr = backend.synthesize(
-                    text=ph,
-                    voice=voice,
-                    tone=tone,
-                    steps=args.steps,
-                    best_of=args.best_of,
-                    seed=args.seed,
-                )
-                wall_s = round(time.perf_counter() - t0, 2)
                 wav_p = (m_out / f"{voice}__{pid}.wav").resolve()
-                sf.write(wav_p, audio, sr, subtype="PCM_24")
+                if wav_p.exists():
+                    audio, sr = sf.read(wav_p, dtype="float32")
+                    wall_s = 0.0
+                else:
+                    t0 = time.perf_counter()
+                    res = backend.synthesize(
+                        text=ph,
+                        voice=voice,
+                        style=tone,
+                        steps=args.steps,
+                        best_of=args.best_of,
+                        seed=args.seed,
+                    )
+                    audio, sr = res.audio, res.sample_rate
+                    wall_s = round(time.perf_counter() - t0, 2)
+                    sf.write(wav_p, audio, sr, subtype="PCM_24")
                 report["short"][mname][f"{voice}__{pid}"] = {
                     "voice": voice,
                     "pid": pid,
@@ -235,25 +269,33 @@ def main() -> None:
                 }
                 print(f"  [short] {voice}__{pid:16s} | dur={len(audio)/sr:5.2f}s | hnr={report['short'][mname][f'{voice}__{pid}']['hnr']:.3f}", flush=True)
 
-        # Long 6-chunk narration on r_aram: stateless vs bounded 64-patch continuation
+        # Long 8-chunk narration on r_aram: stateless vs strictly bounded 64-patch continuation
         report["long"][mname] = {}
         for mode in ("stateless", "bounded_cont"):
             chunks_audio: List[np.ndarray] = []
             chunk_metrics: List[Dict[str, Any]] = []
             prev_text: str | None = None
             prev_patches = None
+            prev_n_patches = 0
+            cont_chunks_fed = 0
+            cont_resets = 0
             for ci, (raw_c, ph_c) in enumerate(zip(LONG_PASSAGE_CHUNKS, long_phs)):
                 t0 = time.perf_counter()
-                audio_c, sr, patches_c = backend.synthesize_with_patches(
+                fed_prev = prev_n_patches if (mode == "bounded_cont" and prev_patches is not None) else 0
+                if fed_prev > 0:
+                    cont_chunks_fed += 1
+                res_c, patches_c = backend.synthesize_with_patches(
                     text=ph_c,
                     voice="r_aram",
-                    tone="normal",
+                    style="normal",
                     steps=args.long_steps,
                     best_of=args.best_of,
                     seed=args.seed + ci,
                     prev_text=prev_text if mode == "bounded_cont" else None,
                     prev_patches=prev_patches if mode == "bounded_cont" else None,
                 )
+                audio_c, sr = res_c.audio, res_c.sample_rate
+                n_patches_c = count_audio_patches(patches_c)
                 chunks_audio.append(audio_c)
                 chunk_metrics.append({
                     "chunk_idx": ci,
@@ -263,18 +305,23 @@ def main() -> None:
                     "hnr": round(float(compute_hnr(audio_c, sr)), 3),
                     "f0_hz": round(estimate_f0_hz(audio_c, sr), 1),
                     "tilt_db": round(high_band_ratio_db(audio_c, sr), 2),
-                    "n_patches": int(patches_c.shape[0]),
+                    "n_patches": n_patches_c,
+                    "prev_patches_fed": fed_prev,
                 })
                 if mode == "bounded_cont":
-                    if int(patches_c.shape[0]) <= args.max_prev_patches:
+                    if 0 < n_patches_c <= args.max_prev_patches:
                         prev_text = ph_c
                         prev_patches = patches_c
+                        prev_n_patches = n_patches_c
                     else:
-                        # Bounded cap: reset rather than feeding a mismatched truncated history
+                        # Bounded cap: reset rather than feeding out-of-distribution >64-patch history
                         prev_text = None
                         prev_patches = None
+                        prev_n_patches = 0
+                        if ci < len(LONG_PASSAGE_CHUNKS) - 1:
+                            cont_resets += 1
 
-            stitched = stitch_audio_chunks(chunks_audio, [240] * (len(chunks_audio) - 1), sr=SR)
+            stitched = stitch_audio_chunks(chunks_audio, [240] * (len(chunks_audio) - 1), rate=SR)
             wav_long = (m_out / f"long_r_aram__{mode}.wav").resolve()
             sf.write(wav_long, stitched, SR, subtype="PCM_24")
             f0s = [c["f0_hz"] for c in chunk_metrics if c["f0_hz"] > 0]
@@ -289,17 +336,19 @@ def main() -> None:
                 "tilt_std_db": round(float(np.std(tilts)), 2),
                 "anchor_delta_db": delta_anchor,
                 "anchor_abs_drift_db": round(abs(delta_anchor), 2),
+                "cont_chunks_fed": cont_chunks_fed,
+                "cont_resets": cont_resets,
                 "chunks": chunk_metrics,
             }
             print(
                 f"  [long:{mode:12s}] dur={report['long'][mname][mode]['total_dur_s']:5.1f}s | "
                 f"hnr={report['long'][mname][mode]['mean_hnr']:.3f} | "
                 f"f0_std={report['long'][mname][mode]['f0_std_hz']:.2f}Hz | "
-                f"anchor_drift={delta_anchor:+.2f}dB (|abs|={abs(delta_anchor):.2f}dB)",
+                f"anchor_drift={delta_anchor:+.2f}dB | fed={cont_chunks_fed}/{len(LONG_PASSAGE_CHUNKS)-1} resets={cont_resets}",
                 flush=True,
             )
 
-        backend.unload()
+        backend._executor.shutdown(wait=True)
         del backend
         gc.collect()
 
@@ -310,7 +359,7 @@ def main() -> None:
         for key, row in report["short"][mname].items():
             wav, sr = sf.read(row["wav"], dtype="float32")
             hyp = transcribe_nava(proc, asr, device, wav, sr)
-            wer, cer = compute_wer_cer(row["raw"], hyp)
+            wer, cer = wer_cer(row["raw"], hyp)
             row["nava_asr"] = hyp
             row["wer"] = round(wer, 4)
             row["cer"] = round(cer, 4)
@@ -318,7 +367,7 @@ def main() -> None:
             wav, sr = sf.read(lrow["wav"], dtype="float32")
             ref_full = " ".join(LONG_PASSAGE_CHUNKS)
             hyp = transcribe_nava(proc, asr, device, wav, sr)
-            wer, cer = compute_wer_cer(ref_full, hyp)
+            wer, cer = wer_cer(ref_full, hyp)
             lrow["nava_asr"] = hyp
             lrow["ref_words"] = len(ref_full.split())
             lrow["hyp_words"] = len(hyp.split())
@@ -329,7 +378,9 @@ def main() -> None:
     gap_inner = np.zeros(int(0.45 * SR), dtype=np.float32)
     gap_prompt = np.zeros(int(1.0 * SR), dtype=np.float32)
     reel: List[np.ndarray] = []
-    for pid, _, _ in SHORT_PROMPTS:
+    reel_indices = FAST_SHORT_INDICES_ARAM if args.fast else list(range(len(SHORT_PROMPTS)))
+    for idx in reel_indices:
+        pid = SHORT_PROMPTS[idx][0]
         for mi, (mname, _) in enumerate(model_specs):
             wav, _ = sf.read(report["short"][mname][f"r_aram__{pid}"]["wav"], dtype="float32")
             reel.append(wav)

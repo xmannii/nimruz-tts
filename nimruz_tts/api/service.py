@@ -23,6 +23,25 @@ from nimruz_tts.api.frontend import TextChunk, TextFrontend, plan_text_chunks
 from nimruz_tts.api.schemas import SpeechRequest
 from nimruz_tts.api.voices import VoiceRegistry
 
+# Matches Stage 1 Arm C training cap (--max-prev-patches 64 = 10.24s @ 6.25 Hz)
+MAX_CONT_PREV_PATCHES = 64
+
+
+def _count_audio_patches(patches: Optional[np.ndarray], patch_size: int = 4) -> int:
+    """Count Caramel-2 audio patches from raw frames (1, T, 64) / (T, 64) or packed (1, P, 4, 64)."""
+    if patches is None:
+        return 0
+    arr = np.asarray(patches)
+    if arr.size == 0:
+        return 0
+    if arr.ndim == 4:
+        return int(arr.shape[1])
+    if arr.ndim == 3:
+        return int(arr.shape[1] // patch_size)
+    if arr.ndim == 2:
+        return int(arr.shape[0] // patch_size)
+    return 0
+
 
 @dataclass
 class SynthesizedAudio:
@@ -215,7 +234,7 @@ class TTSService:
             )
             wavs.append(wav)
             pauses_ms.append(meta.pause_after_ms)
-            if use_cont and patches is not None:
+            if use_cont and patches is not None and 0 < _count_audio_patches(patches) <= MAX_CONT_PREV_PATCHES:
                 prev_text = chunk_text
                 prev_patches = patches
             else:

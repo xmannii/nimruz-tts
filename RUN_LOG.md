@@ -900,3 +900,31 @@ With the intended local API running, use a fresh output directory per checkpoint
   - Mean FA–EN HNR snapped immediately from **`0.740 → 0.802`** (matching `R4`'s `0.803`): `01_en_tts` `0.674 → 0.800`, `02_en_rtx` `0.638 → 0.801`, `03_en_homograph` `0.829 → 0.822` (`4.64s`, awkward pauses gone), `04_en_suffix` `0.725 → 0.784`, `05_en_acronyms` `0.709 → 0.797` (`13.12s` babble → `8.48s`), `06_en_clause` `0.687 (R4) → 0.801`, `10_fa_conv_mix` `0.807` (both *"تکنیکلی"* and *"پرفورمنس"* recovered). **100% proved the failure was the sparse `<en>` input representation, not damaged weights.**
 - **Verified Adjacent Pair Audit (`129,916` rows, `HNR >= 0.70`, `prev <= 48p & sum <= 150p`):**
   - `mana`: **`4,515`** consecutive `(doc, seg+1)` pairs (`100.0%` fit `ref+hist+target <= 640`, max raw len `418`); `yodas2_sidon`: **`3,285`** (`utt+1, gap <= 2.5s`, `100.0%` fit, max `508`); `nava_yt`: **`775`** (`gap <= 2.5s`, `100.0%` fit, max `577`) → **`8,575` verified adjacent pairs total** (`neyshekar` / `cv22_sidon` strictly excluded). Shipped verified-adjacent sampler, `runtime_stats` telemetry, FA–EN `va`/`apACi` polish, and [kaggle/07_train_pashmak3_continuation_ab.ipynb](kaggle/07_train_pashmak3_continuation_ab.ipynb) (`87/87 pytest` passing).
+
+## 2026-12-21 · 13:55 Tehran · Stage 1 Parallel Kaggle A/B (`Arm A` vs `Arm C`): Step-500 3-Way Evaluation & Live Step-1,500 Hub Telemetry
+
+### Live Hub Progress (`xmanii/pashmak-3-ckpts`, private, rev `23c8bc62a8bb`, `13:53 Tehran`)
+- Both parallel Kaggle `2× T4` runs (`commit 2638e3d`: merged `R4 10,444` 14L/4L, `--full-base-lm`, truly frozen `feat_encoder`, `HNR >= 0.70`, `phonemes_pashmak25_g2pv3.jsonl`, nested `provenance` fix, `--max-prev-patches 64`, `validation-per-source 32`, `eff_bs=16`) passed **Step `1,500`** cleanly (`budget_drops=0`, peak VRAM `9.70/14.56 GiB`, zero FP16 overflows):
+  - **`arm_a_fullbase_ctrl` (`--continuation-prob 0.0`):** `val = 0.837398 @ 100 → 0.840222 @ 500 → 0.839785 @ 1,000 → 0.838642 @ 1,500` (`1.566h`, `3.76 s/step`, `total_items=24,000`, `single_with_ref=15,389`, `single_no_ref=8,611`). ETA Step `2,000`: ~`14:24 Tehran`.
+  - **`arm_c_verified_cont` (`--continuation-prob 0.80`):** Live `.pt` shard audit confirmed **`9,544` verified adjacent pairs** (`4,945` Mana + `3,584` YODAS2 + `1,015` Nava YT). `val = 0.837465 @ 100 → 0.840301 @ 500 → 0.839481 @ 1,000 → 0.838682 @ 1,500` (`1.463h`, `3.51 s/step`, `total_items=24,000`, `cont_with_ref=885`, `cont_no_ref=1,404` = `2,289` / `9.54%`, `budget_drops=0`). ETA Step `2,000`: ~`14:20 Tehran`.
+
+### Matched Step-500 3-Way Evaluation (`R4 10,444` vs `Arm A 500` vs `Arm C 500`)
+- **Protocol:** Downloaded `ckpt_step_000500.{safetensors,json}` for both arms (`outputs/ckpts_p3/`), exported temporarily onto merged `R4 10,444` (deleted `4.4 GB` `outputs/tmp_eval_s1_500/` right after eval), rebaked `r_aram` + `r_ali` fresh per model from identical mastered `[R]` WAVs into isolated `voices_{mname}.safetensors`, ran `scripts/eval_stage1_ab.py` (`Nimruz G2P-v3`, `steps=14/12, best_of=2, seed=42`, `Nimruz/Nava` ASR) + direct ear audit. Artifacts: [report.json](outputs/eval_stage1_500/report.json), [short_comparison_r_aram.wav](outputs/eval_stage1_500/short_comparison_r_aram.wav).
+- **Important Evaluator Caveat Caught & Fixed Post-Run (`*`):** `patches_c` has shape `(1, T_frames, 64)`, so `patches_c.shape[0] <= 64` always evaluated `1 <= 64 == True`; every chunk in `bounded_cont*` below received `69–99` patches (`11.0–15.8s`, exceeding the `64`-patch / `10.24s` training window). Fixed in `scripts/eval_stage1_ab.py` (`count_audio_patches()`, `prev_patches_fed` logging, 8 single-sentence `<= 64`-patch chunks, `--fast` mode) and `nimruz_tts/api/service.py` (`MAX_CONT_PREV_PATCHES = 64`) before the Step-2,000 evaluation.
+
+| Model | Long Mode (`r_aram`, 6 chunks) | Dur | HNR | F0 std | Tilt std | Anchor Drift | Nava WER / CER | Words | Direct Ear Audit |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `r4_10444` | `stateless` | 78.9s | 0.805 | 12.63 Hz | 2.18 dB | `+5.08 dB` | 11.1% / 2.6% | 178/171 | Noticeable high-band brightness drift by closing anchor |
+| `r4_10444` | `bounded_cont*` | 62.5s | 0.811 | 10.56 Hz | 1.82 dB | `+2.12 dB` | 15.8% / 12.5% | 164/171 | **Failed:** skipped half of Chunk 1; cut off end of Chunk 4 |
+| `arm_a_500` | `stateless` | 76.4s | 0.808 | **9.54 Hz** | **0.88 dB** | `+1.76 dB` | **8.4% / 1.8%** | 179/171 | Spotless across all 6 chunks |
+| `arm_a_500` | `bounded_cont*` | **73.8s** | 0.798 | 6.46 Hz | **1.09 dB** | `+2.39 dB` | **14.2% / 3.5%** | 175/171 | **Best overall long take:** zero skips, zero babble, natural breaths |
+| `arm_c_500` | `stateless` | 74.6s | **0.817** | 15.66 Hz | 0.94 dB | **`+0.70 dB`** | 10.5% / 2.9% | 178/171 | Spotless across all 6 chunks, near-zero anchor drift |
+| `arm_c_500` | `bounded_cont*` | 71.5s | 0.797 | **5.10 Hz** | 2.07 dB | `+2.62 dB` | 18.9% / 13.3% | 163/171 | Chunks 0–3 warm & steady; **gibberish stumble at `01:00–01:09`** |
+
+| Model | Short `r_aram` (9 prompts) HNR / WER / CER | Short `r_ali` (5 prompts) HNR / WER / CER | Notes |
+|---|---|---|---|
+| `r4_10444` | `0.822` / **21.9%** / **21.8%** | `0.613` / 23.9% / 25.5% | `09_fa_laptop` `0.0%` WER (`r_aram`), `4.3%` (`r_ali`) |
+| `arm_a_500` | `0.804` / 25.9% / 22.2% | `0.624` / 29.6% / 26.5% | `07_fa_money_date` & `09_fa_laptop` both `0.0%` WER on `r_aram` |
+| `arm_c_500` | `0.821` / 27.5% / 23.3% | **`0.666` (+0.053)** / 24.4% / **23.7%** | Strong `r_ali` uplift (`07_fa_money_date` `0.543→0.688`, WER `15.4%→7.7%`; `09_fa_laptop` `0.0%` WER); `04_en_suffix` (`va` fix) flawless by ear |
+
+- **Next Action:** Wait ~25–30 min for **Step `2,000`** on both arms, then run the fixed `scripts/eval_stage1_ab.py` (`<= 64`-patch enforced) to pick the Stage 1 winner (`Arm A` vs `Arm C`) before deciding on the `$0.40` 1-hour RTX 4090 acoustic pilot (`scripts/train_pashmak3_4090.sh`).
