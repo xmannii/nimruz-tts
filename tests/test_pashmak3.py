@@ -715,3 +715,48 @@ def test_post_cap_max_speaker_share_exact_and_rotating():
     fa2 = [i for i in sched2 if two_spk[i]["source"] != "caramel2_replay"]
     m2 = sum(1 for i in fa2 if two_spk[i]["source"] == "mana")
     assert abs(m2 / len(fa2) - 0.5) < 0.08
+
+
+def test_frozen_val_preserved_when_source_excluded(tmp_path: Path):
+    """Codex regression: --exclude-sources nava_yt + --frozen-val must keep all frozen val clips without training on excluded sources."""
+    from data.phonemize_manifests import fingerprint
+    from train.dataset import CaramelLatentDataset
+
+    tok_path = REPO_ROOT / "weights" / "caramel-2" / "tokenizer.json"
+    if not tok_path.exists():
+        pytest.skip("caramel-2 tokenizer not present locally")
+
+    nava_val_txt = "این جمله ولیدیشن از نوا است"
+    mana_tr_txt = "متن تمرینی استودیویی مانا"
+    items = [
+        {"id": "nava_yt:val1", "source": "nava_yt", "speaker": "nava_yt:vid1", "lang": "fa", "style": "normal", "text": nava_val_txt, "dur": 2.0, "hnr": 0.78, "latents": torch.zeros((8, 4, 64), dtype=torch.float16)},
+        {"id": "nava_yt:tr1", "source": "nava_yt", "speaker": "nava_yt:vid2", "lang": "fa", "style": "normal", "text": "متن وب حذف‌شده", "dur": 2.0, "hnr": 0.78, "latents": torch.zeros((8, 4, 64), dtype=torch.float16)},
+        {"id": "mana:1-1.wav", "source": "mana", "speaker": "mana:mana_spk0", "lang": "fa", "style": "normal", "text": mana_tr_txt, "dur": 2.0, "hnr": 0.85, "latents": torch.zeros((8, 4, 64), dtype=torch.float16)},
+        {"id": "replay:0", "source": "caramel2_replay", "speaker": "caramel-2-female", "lang": "en", "style": "normal", "text": "Hello", "dur": 1.0, "hnr": 0.85, "latents": torch.zeros((6, 4, 64), dtype=torch.float16)},
+    ]
+    torch.save(items, tmp_path / "shard_00000.pt")
+    frozen_p = tmp_path / "validation_frozen.jsonl"
+    frozen_p.write_text(json.dumps({"id": "nava_yt:val1", "text_hash": fingerprint(nava_val_txt)}) + "\n", encoding="utf-8")
+
+    ds = CaramelLatentDataset(
+        data_dir=tmp_path,
+        tokenizer_path=tok_path,
+        min_hnr=0.70,
+        exclude_sources=["nava_yt"],
+        frozen_val_path=frozen_p,
+        coverage=True,
+        schedule_size=10,
+        schedule_seed=42,
+    )
+    assert len(ds.validation_samples) == 1
+    assert all(r["source"] != "nava_yt" for r in ds.items)
+    assert {r["id"] for r in ds.items} == {"mana:1-1.wav", "replay:0"}
+
+
+def test_4090_launcher_pins_rev_and_exact_polish_ckpt_path():
+    """Codex regression: 4090 launcher pins DATA_REV into rev-scoped folder and verifies exact final ckpt without bogus checkpoints/ subdir."""
+    script = (REPO_ROOT / "scripts" / "train_pashmak3_4090.sh").read_text(encoding="utf-8")
+    assert "e361559978625c5b7ea37b24f587876ba8a57414" in script
+    assert "--revision \"$DATA_REV\"" in script
+    assert "out/$HUB_PREFIX/checkpoints" not in script
+    assert 'MAIN_CKPT="$WORK_DIR/out/$HUB_PREFIX/${FINAL_TAG}.safetensors"' in script

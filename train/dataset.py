@@ -566,14 +566,14 @@ class CaramelLatentDataset(Dataset):
         for sf_path in shard_files:
             rows = torch.load(sf_path, map_location="cpu", weights_only=False)
             for row in rows:
-                if excluded_sources and row.get("source") in excluded_sources:
+                is_frozen_val = bool(frozen_val_ids) and row.get("id") in frozen_val_ids
+                if excluded_sources and row.get("source") in excluded_sources and not is_frozen_val:
                     continue
                 if excluded and row["id"] in excluded:
                     from data.phonemize_manifests import fingerprint
                     if row.get("lang") == "en" or hashes[row["id"]] != fingerprint(row["text"].strip()):
                         raise ValueError(f"Invalid exclusion for {row['id']}")
                     continue
-                is_frozen_val = bool(frozen_val_ids) and row.get("id") in frozen_val_ids
                 if min_hnr > 0.0 and not is_frozen_val and row.get("source") != "caramel2_replay" and row.get("lang", "fa") != "en":
                     if float(row.get("hnr", 1.0)) < min_hnr:
                         if allowlist_approved and row.get("id") in allowlist_approved:
