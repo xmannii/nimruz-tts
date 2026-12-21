@@ -14,6 +14,7 @@ Features:
 from __future__ import annotations
 
 import json
+import math
 import random
 import re
 from collections import Counter, defaultdict
@@ -63,7 +64,9 @@ STUDIO_CLEAN_HNR = 0.75
 
 
 def resolve_clean_style(item: dict) -> str:
-    """Return a clean style label, forcing 'normal' on web/crowd sources or low-HNR Persian clips."""
+    """Return a clean style label, forcing 'normal' on web/crowd sources, allowlist rows, or low-HNR Persian clips."""
+    if item.get("_allowlist_target_only"):
+        return "normal"
     style = str(item.get("style") or "normal")
     if style == "normal":
         return "normal"
@@ -79,7 +82,9 @@ def resolve_clean_style(item: dict) -> str:
 
 
 def can_pause_splice(item: dict) -> bool:
-    """Allow synthetic <p:200/500/900> splicing only on studio-clean clips (never noisy crowd/YT edges)."""
+    """Allow synthetic <p:200/500/900> splicing only on studio-clean clips (never noisy crowd/YT edges or allowlist rows)."""
+    if item.get("_allowlist_target_only"):
+        return False
     source = str(item.get("source") or "")
     if source in {"caramel2_replay", "local"}:
         return True
@@ -215,6 +220,8 @@ def build_verified_adjacent_prev(
     nava_vids: Dict[str, List[Tuple[int, int, int]]] = defaultdict(list)
 
     for idx, row in enumerate(items):
+        if row.get("_allowlist_target_only"):
+            continue
         src = str(row.get("source") or "")
         if allowed is not None and src not in allowed:
             continue
@@ -280,7 +287,10 @@ def speaker_key(row: dict) -> Optional[Tuple[str, str]]:
 
     Existing Nava shards store recording_id in speaker. Legacy Sidon labels
     can be video or shard IDs and cannot safely be used as voice identities.
+    Allowlisted recovered rows stay strictly target-only.
     """
+    if row.get("_allowlist_target_only"):
+        return None
     source = row["source"]
     if source not in {"mana", "neyshekar", "cv22_sidon", "caramel2_replay", "local"}:
         return None
@@ -295,8 +305,21 @@ def speaker_key(row: dict) -> Optional[Tuple[str, str]]:
     return source, speaker
 
 
+def _balance_speaker_key(row: dict, idx: int) -> str:
+    """Group clips by real speaker identity for post-cap balancing (including allowlisted targets)."""
+    source = str(row.get("source") or "")
+    if source in {"mana", "neyshekar", "cv22_sidon", "caramel2_replay", "local"}:
+        speaker = str(row.get("speaker") or "").strip()
+        label = speaker.removeprefix(f"{source}:").strip().lower()
+        valid = label not in {"", "none", "null", "unknown", "unk", "nan", "-1", "local_0"}
+        if valid and (source == "mana" or label != f"{source}_spk0"):
+            if source != "cv22_sidon" or (len(label) >= 32 and all(c in "0123456789abcdef" for c in label)):
+                return f"{source}:{speaker}"
+    return f"__solo_{idx}"
+
+
 def coverage_schedule(items, total, seed, max_speaker_share: float = 0.0):
-    """Shuffle Persian clips once per pass (optionally capping single-speaker dominance). Interleave 5% English replay."""
+    """Shuffle Persian clips once per pass (optionally capping single-speaker post-cap share). Interleave 5% English replay."""
     rng = random.Random(seed)
     fa, en = [], []
     for idx, row in enumerate(items):
@@ -304,31 +327,67 @@ def coverage_schedule(items, total, seed, max_speaker_share: float = 0.0):
     if not fa or not en:
         raise ValueError("Coverage sampler needs both Persian and English clips")
 
-    if 0.0 < max_speaker_share < 1.0:
-        by_spk: Dict[str, List[int]] = defaultdict(list)
-        for idx in fa:
-            k = speaker_key(items[idx])
-            by_spk[f"{k[0]}:{k[1]}" if k is not None else f"__solo_{idx}"].append(idx)
-        # Iteratively cap any dominant speaker (e.g. single-speaker Mana in Stage 2B)
-        non_dom = sum(len(v) for v in by_spk.values())
-        cap = max(1, int(round(max_speaker_share * non_dom)))
-        balanced: List[int] = []
-        for spk_ids in by_spk.values():
-            if len(spk_ids) > cap:
-                spk_copy = list(spk_ids)
-                rng.shuffle(spk_copy)
-                balanced.extend(spk_copy[:cap])
-            else:
-                balanced.extend(spk_ids)
-        if balanced:
-            fa = balanced
-
     def cycle(pool):
         while True:
             rng.shuffle(pool)
             yield from pool
 
-    primary, replay = cycle(fa), cycle(en)
+    primary = None
+    if 0.0 < max_speaker_share < 1.0:
+        by_spk: Dict[str, List[int]] = defaultdict(list)
+        for idx in fa:
+            by_spk[_balance_speaker_key(items[idx], idx)].append(idx)
+        # Solve exact post-cap fixed point: cap / (uncapped_sum + d * cap) <= max_speaker_share
+        spk_lists = sorted(by_spk.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+        capped: Dict[str, List[int]] = {}
+        uncapped_sum = len(fa)
+        for spk, ids in spk_lists:
+            d = len(capped)
+            denom = 1.0 - d * max_speaker_share
+            if denom <= 1e-9:
+                break
+            thresh = max_speaker_share * uncapped_sum / denom
+            if len(ids) > thresh:
+                capped[spk] = list(ids)
+                uncapped_sum -= len(ids)
+            else:
+                break
+        if capped:
+            d = len(capped)
+            if d * max_speaker_share < 1.0 - 1e-9 and uncapped_sum > 0:
+                cap = max(1, int(math.floor(max_speaker_share * uncapped_sum / (1.0 - d * max_speaker_share))))
+            else:
+                cap = max(1, min(len(ids) for _, ids in spk_lists))
+            uncapped_pool = [idx for spk, ids in spk_lists if spk not in capped for idx in ids]
+            # Rotate through each capped speaker's full clip pool across passes so no clips are wasted.
+            capped_cursors = []
+            for spk in sorted(capped):
+                pool = list(capped[spk])
+                rng.shuffle(pool)
+                capped_cursors.append((pool, 0))
+
+            def primary_gen():
+                while True:
+                    pass_pool = list(uncapped_pool)
+                    for ci, (pool, pos) in enumerate(capped_cursors):
+                        taken = []
+                        while len(taken) < cap:
+                            if pos >= len(pool):
+                                rng.shuffle(pool)
+                                pos = 0
+                            chunk = pool[pos : pos + (cap - len(taken))]
+                            taken.extend(chunk)
+                            pos += len(chunk)
+                        capped_cursors[ci] = (pool, pos)
+                        pass_pool.extend(taken)
+                    rng.shuffle(pass_pool)
+                    yield from pass_pool
+
+            primary = primary_gen()
+
+    if primary is None:
+        primary = cycle(fa)
+    replay = cycle(en)
     schedule = []
     # Each block has a random replay slot so both DDP ranks see English.
     for _ in range(0, total, 20):
@@ -387,11 +446,15 @@ class CaramelLatentDataset(Dataset):
         verified_adjacent_only: bool = True,
         max_adjacent_gap_sec: float = 2.5,
         continuation_sources: Optional[Sequence[str]] = None,
+        allowlist_path: Optional[str | Path] = None,
+        frozen_val_path: Optional[str | Path] = None,
         phoneme_drop_prob: float = 0.0,
         include_style_vec: bool = False,
     ):
         if text_mode not in ("persian", "phoneme", "hybrid"):
             raise ValueError(f"Unsupported text_mode={text_mode!r}; expected 'persian', 'phoneme', or 'hybrid'.")
+        if allowlist_path is not None and frozen_val_path is None:
+            raise ValueError("--allowlist requires --frozen-val so the original held-out validation texts stay strictly fixed.")
         self.data_dir = Path(data_dir)
         self.tokenizer = CaramelTextTokenizer(tokenizer_path)
         self.ref_audio_prob = ref_audio_prob
@@ -409,6 +472,42 @@ class CaramelLatentDataset(Dataset):
         self.corpus_prosody_stats: Optional[Dict[str, Tuple[float, float]]] = None
         self.adjacent_prev: Dict[int, int] = {}
         self.adjacent_counts_by_source: Dict[str, int] = {}
+        self.allowlist_stats: Dict[str, Any] = {
+            "enabled": bool(allowlist_path is not None),
+            "frozen_val_clips": 0,
+            "approved_entries": 0,
+            "admitted_clips": 0,
+            "admitted_hours": 0.0,
+            "val_overlap_blocked": 0,
+            "controls_ignored": 0,
+            "unapproved_ignored": 0,
+        }
+        frozen_val_ids: Dict[str, str] = {}
+        frozen_val_hashes: set[str] = set()
+        if frozen_val_path is not None:
+            with Path(frozen_val_path).open(encoding="utf-8") as f:
+                for line in f:
+                    if line.strip():
+                        rec = json.loads(line)
+                        cid, th = str(rec["id"]), str(rec["text_hash"])
+                        frozen_val_ids[cid] = th
+                        frozen_val_hashes.add(th)
+            self.allowlist_stats["frozen_val_clips"] = len(frozen_val_ids)
+        allowlist_approved: Dict[str, str] = {}
+        if allowlist_path is not None:
+            with Path(allowlist_path).open(encoding="utf-8") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    rec = json.loads(line)
+                    if rec.get("control"):
+                        self.allowlist_stats["controls_ignored"] += 1
+                        continue
+                    if rec.get("approved") is not True:
+                        self.allowlist_stats["unapproved_ignored"] += 1
+                        continue
+                    allowlist_approved[str(rec["id"])] = str(rec["text_hash"])
+            self.allowlist_stats["approved_entries"] = len(allowlist_approved)
         self.runtime_stats: Dict[str, int] = {
             "total_items": 0,
             "cont_with_ref": 0,
@@ -463,6 +562,7 @@ class CaramelLatentDataset(Dataset):
             raise FileNotFoundError(f"No shard_*.pt files found in {self.data_dir}")
 
         excluded_sources = {s.strip() for s in (exclude_sources or ()) if s and s.strip()}
+        admitted_sec = 0.0
         for sf_path in shard_files:
             rows = torch.load(sf_path, map_location="cpu", weights_only=False)
             for row in rows:
@@ -473,14 +573,29 @@ class CaramelLatentDataset(Dataset):
                     if row.get("lang") == "en" or hashes[row["id"]] != fingerprint(row["text"].strip()):
                         raise ValueError(f"Invalid exclusion for {row['id']}")
                     continue
-                if min_hnr > 0.0 and row.get("source") != "caramel2_replay" and row.get("lang", "fa") != "en":
+                is_frozen_val = bool(frozen_val_ids) and row.get("id") in frozen_val_ids
+                if min_hnr > 0.0 and not is_frozen_val and row.get("source") != "caramel2_replay" and row.get("lang", "fa") != "en":
                     if float(row.get("hnr", 1.0)) < min_hnr:
-                        continue
+                        if allowlist_approved and row.get("id") in allowlist_approved:
+                            from data.phonemize_manifests import fingerprint
+                            th = fingerprint(row["text"].strip())
+                            if th != allowlist_approved[row["id"]]:
+                                raise ValueError(f"Stale allowlist text_hash for {row['id']}")
+                            if th in frozen_val_hashes:
+                                self.allowlist_stats["val_overlap_blocked"] += 1
+                                continue
+                            row = dict(row)
+                            row["_allowlist_target_only"] = True
+                            self.allowlist_stats["admitted_clips"] += 1
+                            admitted_sec += float(row.get("dur", 0.0))
+                        else:
+                            continue
                 idx = len(self.items)
                 self.items.append(row)
                 key = speaker_key(row)
                 if key is not None:
                     self.by_speaker[key].append(idx)
+        self.allowlist_stats["admitted_hours"] = round(admitted_sec / 3600.0, 4)
 
         counts = Counter(row["source"] for row in self.items)
         if self.text_mode in ("phoneme", "hybrid"):
@@ -498,7 +613,42 @@ class CaramelLatentDataset(Dataset):
         if self.include_style_vec:
             self.corpus_prosody_stats = compute_corpus_prosody_stats(self.items)
         self.validation_samples = []
-        if validation_per_source:
+        if frozen_val_ids:
+            from data.phonemize_manifests import fingerprint
+            id_to_idx = {r["id"]: i for i, r in enumerate(self.items)}
+            missing_val = [cid for cid in frozen_val_ids if cid not in id_to_idx]
+            if missing_val:
+                raise ValueError(f"Missing {len(missing_val)} frozen validation clips (first: {missing_val[0]})")
+            selected = []
+            held_text = set()
+            for cid, expected_hash in frozen_val_ids.items():
+                vi = id_to_idx[cid]
+                vtxt = self.items[vi]["text"].strip()
+                if fingerprint(vtxt) != expected_hash:
+                    raise ValueError(f"Frozen validation text_hash mismatch for {cid}")
+                selected.append(vi)
+                held_text.add(vtxt)
+            self.index_map = selected
+            self.ref_audio_prob = self.pause_splice_prob = 0.0
+            self.continuation_prob = self.phoneme_drop_prob = 0.0
+            self.validation_samples = [self[i] for i in range(len(selected))]
+            for k in self.runtime_stats:
+                self.runtime_stats[k] = 0
+            self.ref_audio_prob, self.pause_splice_prob = ref_audio_prob, pause_splice_prob
+            self.continuation_prob, self.phoneme_drop_prob = float(continuation_prob), float(phoneme_drop_prob)
+            self.items = [
+                r for r in self.items
+                if r["id"] not in frozen_val_ids
+                and r["text"].strip() not in held_text
+                and fingerprint(r["text"].strip()) not in frozen_val_hashes
+            ]
+            self.by_speaker.clear()
+            for idx, row in enumerate(self.items):
+                key = speaker_key(row)
+                if key is not None:
+                    self.by_speaker[key].append(idx)
+            counts = Counter(r["source"] for r in self.items)
+        elif validation_per_source:
             selected, held_text = validation_indices(self.items, validation_per_source, schedule_seed)
             self.index_map = selected
             self.ref_audio_prob = self.pause_splice_prob = 0.0
@@ -585,6 +735,8 @@ class CaramelLatentDataset(Dataset):
         When `verified_adjacent_only=True` (default), strictly returns a verified consecutive
         segment from the same recording/document (`self.adjacent_prev`), never unrelated utterances.
         """
+        if self.items[idx].get("_allowlist_target_only"):
+            return None
         if idx in self.adjacent_prev:
             return self.adjacent_prev[idx]
         if self.verified_adjacent_only:

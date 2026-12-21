@@ -187,8 +187,10 @@ def test_speaker_balance_cap_and_recording_id_guard(tmp_path: Path) -> None:
         pause_splice_prob=0.0,
     )
     mana_draws = sum(1 for i in ds.index_map if ds.items[i]["source"] == "mana")
-    # Uncapped Mana would be ~80% of Persian draws (~152/200); capped at 20% of 100 = 20 clips -> ~50% of 40 pool!
-    assert mana_draws < 110
+    fa_draws = sum(1 for i in ds.index_map if ds.items[i]["source"] != "caramel2_replay")
+    # Post-cap fixed point: 20 Neyshekar + 5 Mana per pass -> Mana is strictly <= 20% of Persian draws (~38/190)!
+    assert mana_draws / fa_draws <= 0.22
+    assert mana_draws < 45
 
     # Verify same-recording guard prevents ref from sharing recording_id with target
     ney_idx = next(i for i, r in enumerate(ds.items) if r["source"] == "neyshekar")

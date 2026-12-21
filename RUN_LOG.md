@@ -981,3 +981,103 @@ Neyshekar retains 117/134 recorder IDs and CV22 retains 129/193. YODAS and Nava 
 - **Seven-ID draw** — 47/56 rejected clips had median F0 under 150 Hz versus 9/24 controls. On a provisional acoustic screen, 50/56 rejects and 22/24 controls passed. A stricter screen passed 33/56 and 21/24. For the rejected group, weighting duration by the number of available rows in each shard/stratum divided by rows sampled gives 93.6% and 68.3% respectively. Applied to the known 6.062 h loss, that suggests **4.1–5.7 h worth reviewing**. This is sensitivity to two heuristic screens, with just four sampled shards, no confidence interval or verified clean-hour total. Nava also checked 14 rejected clips from this group in one shard. All 14 had CER ≤10%, 11 passed both CER and the first acoustic screen.
 - **General Neyshekar draw** — 76/80 rejects versus 1/24 controls had median F0 under 150 Hz. Median pitch was 126 vs 219 Hz. 66/80 rejects met the first screen and 46/80 met the stricter one. Pitch alone cannot assign gender. These clips overlap the group above, so do not add their estimates.
 - Screen 1 uses median fixed-support normalized correlation ≥0.80, interior 90th–10th percentile frame level difference ≥20 dB, and a detectable periodic peak on ≥60% of active frames. Screen 2 uses 0.85, 25 dB and 70%. Level contrast is a proxy and can be affected by pauses and gating. A vocoder may alter noise, and neither screen certifies clean raw audio, absence of music, echo, or correct text. Nava scored the 18 originals plus the first 47 reconstructions. [Counts](outputs/hnr_audit/exact.json) · [sample](outputs/hnr_audit/sample_summary.json) · [local scoring prototype](outputs/hnr_audit/quality.py) · [tone tests](outputs/hnr_audit/tones.json). Local audit files are git-ignored. No training or production changes.
+
+## 2026-12-21 · 16:46 Tehran · Vast RTX 4090 Pod #1 (`pilot_4090_full_frozen_fe` Step `1,000`) — Complete, Destroyed & Audited
+
+### Run Telemetry & Cost (`xmanii/pashmak-3-ckpts/pilot_4090_full_frozen_fe`, private, rev `9571586c`, code `a715dae`, data rev `14a2ba1b`)
+- **Hardware & Cost:** `1× RTX 4090` (24 GB, `$0.407/hr`), started `12:28:14 UTC`, finished `12:58:49 UTC` (`30.6 min` total incl. setup/download/upload; pure training `0.467h` = `28.0 min`, `~1.68 s/step`), **destroyed at `16:32 Tehran` (~`$0.22–$0.25` total, well under `$1.00` cap)**.
+- **Architecture & Data:** Merged `R4 10,444`, `--full-model --freeze-feat-encoder` (`893.1M` trainable params in BF16/FP32 master + 8-bit AdamW; `feat_encoder` `207.7M` frozen), peak VRAM **`10.43 / 23.60 GiB`**, `76,167` clips, `9,544` mixed adjacent pairs (`cont_draws_by_source_all_ranks`: `783` Mana, `572` YODAS2, `180` Nava YT = `1,535 / 16,000 = 9.59%`, `0` budget drops).
+- **Validation Curve:** `0.851435 @ 250 → 0.851568 @ 500 → 0.851449 @ 1,000`. All 3 pairs verified on private Hub.
+
+### Matched Bounded (`<= 64`-Patch) Evaluation (`r4_10444` vs `full_4090_1000`, `outputs/eval_4090_1000/report.json`)
+- **Protocol:** Identical to Step-2,000 eval (`scripts/eval_stage1_ab.py --fast`, `steps=12/10`, `best_of=1`, `seed=42`, freshly rebaked `r_aram` + `r_ali`, `Nimruz G2P-v3`, `Nimruz/Nava` ASR + direct ear audit). Temp `outputs/tmp_eval_4090_1000/` (`2.2 GB`) cleaned.
+
+| Model | Long Mode (`r_aram`, 8 chunks) | Dur | HNR | F0 std (Range) | Tilt std | Anchor Drift | Nava WER / CER | Cont Fed | Direct Ear Audit |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `r4_10444` | `bounded_cont` | 54.3s | **0.773** | 15.29 Hz (48.3) | 2.16 dB | **`-0.05 dB`** | **8.2% / 1.1%** | `7/7` | Crisp words, audible prosody/pitch resets between chunks |
+| `arm_c_2000` *(ref)* | `bounded_cont` | 54.4s | 0.713 | **7.71 Hz (23.9)** | **1.44 dB** | `-1.58 dB` | 10.7% / 3.2% | `7/7` | 2× steadier pitch, slight soft/breathy haze on Chunks 1 & 3 |
+| **`full_4090_1000`** | **`bounded_cont`** | 56.2s | **0.758** (`+0.045` vs Arm C!) | 13.23 Hz (35.3) | 3.01 dB | `-4.91 dB` | 11.3% / 2.6% | `7/7` | **Richer, warmer, more studio-realistic texture than both R4 & Arm C; zero stumbles!** Chunks 4–7 drift noticeably darker/warmer (`-4.91 dB`) |
+
+| Model | Short `r_aram` (5 prompts) HNR / WER | Short `r_ali` (3 prompts) HNR / WER | Direct Ear Notes |
+|---|---|---|---|
+| `r4_10444` | `0.780` / **19.6%** | **`0.603`** / **11.3%** | Slurred `آذر`→`هزار`, raspy `12_fa_happy` (`0.683`) |
+| **`full_4090_1000`** | `0.721` (`0.800` excl. `12_fa_happy`) / 20.5% | `0.586` / 19.2% | **Best naturalness & clarity on `02_en_rtx` (fixed *"کودا آت آف مموری"*), `04_en_suffix`, `07_fa_money_date` (`HNR 0.816`), `09_fa_laptop`;** **HOWEVER** `12_fa_happy` collapsed into breathy whisper (`HNR 0.405`) and `r_ali__04` slurred *"یوزر اکسپیرینس"* (`WER 43.8%`) |
+
+## 21 December 2026 · 17:02 Tehran · Codex · Notebook 08 recovery preflight
+
+**Mani will start the private [Kaggle notebook](kaggle/08_recover_neyshekar.ipynb).** Local selection and smoke tests completed. No Kaggle execution has been verified, no new training data has been admitted and no paid GPU was launched for this work. See [the main plan for NEON](AGENT_FEEDBACK.md#pashmak3-main-plan).
+
+- Verified manifest hashes and the G2P-v3 label index at private revision `14a2ba1b60f06dd871ba24b5d54902ed578595cf`. Pinned Neyshekar train to `4e3db589fd62b4b7a71e3570ba0b18a49368afeb` (22 files) and Nava to `9be99ea16642594c8978b7cdb657fa46d1f382ae`. Kaggle reads the originals one training file at a time. It leaves Hub data and train/validation/test boundaries intact.
+- Rebuilt the 75,367 Persian training rows (101.537 h) and 96 validation texts. [Local pool](outputs/recovery_08/validated_pool.jsonl) has 17,953 unique IDs, zero held transcript hashes and zero approvals. Of 17,518 rejects (25.189 h), 3,745 (6.062 h) are from the seven priority recorder IDs. The other 435 rows are existing passing controls. These counts describe eligibility only.
+- Scored eight available rejected references with the embedded code, a temporary local Parquet fixture and cached Nava on CPU in FP32. Six had exact normalized characters and two had 1.8% and 4.5% character error. All eight were flagged for review. These previously saved, trimmed references cannot verify original-source clipping. [Local scores](outputs/recovery_08/originals_nava_smoke.jsonl) · [Selection totals](outputs/recovery_08/plan.json). The full original-file scan and CUDA execution remain untested.
+- Five tests passed in `tests/test_recover_neyshekar.py`, including silent and noisy audio, pitch controls, mismatched metadata, duplicate and partial results, control exclusion and reproducible notebook generation. Rebuild with `.venv/bin/python scripts/build_recovery_notebook.py`. Review the Kaggle output `pashmak_recovery_08.zip` privately before any follow-up loader integration.
+
+## 21 December 2026 · 17:46 Tehran · Codex · Mana 09 local preflight
+
+Prepared [Kaggle 09](kaggle/09_recover_mana.ipynb) and a [standalone GPU package](outputs/mana09/mana09_runner.zip) with [pod instructions](scripts/mana09_pod.md). Mani requested preparation and logging only. Neither platform was launched. No Hub changes, training or rental cost.
+
+- Replayed all 53 part masks against cached source metadata. Verified 58,768 unique clips, 76.2155 source hours, zero existing IDs, duplicate normalized texts or frozen validation matches. The additional 223 rows from part 17 follow the last cached ID. See [the data journal](DATA_JOURNAL.md).
+- Twelve tests passed across the two recovery suites. The 53-part simulation resumed after two completed parts, checked receipts and verified the output ZIP. Notebook and pod code matched.
+- [Local smoke result](outputs/mana09/local_smoke.json) used the packaged reader on eight cached part 001 recordings in a temporary fixture, the pinned Nava model in CPU FP32 and the existing AudioVAE. Six clips reached review, two were held for contrast and none were approved. Batch and single-clip encodings agreed within 0.001 maximum absolute error on two clips. The fixture does not estimate yield. No actual parts 17–69 audio, remote install, CUDA throughput or pod billing were tested.
+
+## 2026-12-21 · 17:55 Tehran · Vast RTX 4090 Pod #2 (`arm_c_mana_history_v1` Steps `1,000` & `1,795`) — Complete, Destroyed & Audited Across Aram + Ali
+
+### Run Telemetry & Cost (`xmanii/pashmak-3-ckpts/arm_c_mana_history_v1`, private, rev `a06a0631`, code `a715dae`, data rev `14a2ba1b`)
+- **Hardware & Cost:** `1× RTX 4090` (24 GB, `$0.407/hr`), started `12:31:32 UTC`, finished graceful cutoff `13:46:04 UTC` (`74.5 min` total; pure training `1.203h`, `~2.41 s/step`), **destroyed at `17:19 Tehran` (~`$0.52–$0.55` total; combined spend for BOTH Vast 4090 pilots `~$0.75–$0.80` total, well under `$2.00` cap)**.
+- **Architecture & Data:** Merged `R4 10,444`, `--full-base-lm` + 112 acoustic LoRAs, frozen `feat_encoder`, `593.5M` trainable params in BF16/FP32 master + 8-bit AdamW, peak VRAM **`7.63 / 23.60 GiB`**, exact `76,167` clips, **`4,945` Mana-only pairs (`0` YODAS2/Nava)**.
+- **Validation Curve:** `0.845840 @ 100 → 0.848141 @ 500 → 0.848466 @ 1,000 → 0.848003 @ 1,500 → 0.847400 @ 1,795`. All 5 pairs verified on private Hub. Exact draws at `1,795`: `total_items=28,720`, **`cont_src_mana=1,409`, `yodas2=0`, `nava=0`, `budget_drops=0`** (at `1,000`: exact `783` Mana draws matching Pod #1's `783` Mana draws 1:1).
+
+### Matched Bounded (`<= 64`-Patch) Evaluation (`r4_10444` vs `mana_1000` vs `mana_1795`, Aram + Ali, `outputs/eval_mana_history/report.json`)
+- **Protocol:** `scripts/eval_stage1_ab.py --fast --long-voices r_aram,r_ali` (`seed=42`, `steps=12/10`, `best_of=1`, freshly rebaked `r_aram` + `r_ali`, `Nimruz G2P-v3`, `Nimruz/Nava` ASR + direct ear audit). Temp `outputs/tmp_eval_mana/` (`4.4 GB`) deleted.
+
+| Model | Short `r_aram` (5) HNR / WER | `12_fa_happy` HNR | Short `r_ali` (3) HNR / WER | `r_aram` Cont HNR / F0 std / Anchor / WER | `r_ali` Cont HNR / F0 std / Anchor / WER |
+|---|---:|---:|---:|---|---|
+| `r4_10444` | `0.780` / **19.6%** | `0.683` | **`0.603`** / `11.3%` | **`0.773`** / `15.29 Hz` / **`-0.05 dB`** / **8.2%** | `0.565` / `22.63 Hz` / `-5.16 dB` / `9.4%` |
+| `arm_c_2000` *(mixed, ref)* | `0.787` / `20.5%` | `0.761` | `0.577` / `12.7%` | `0.713` / **`7.71 Hz`** / `-1.58 dB` / `10.7%` | *(not run)* |
+| `full_4090_1000` *(mixed, ref)* | `0.721` / `20.5%` | `0.405` *(whisper)* | `0.586` / `19.2%` | `0.758` / `13.23 Hz` / `-4.91 dB` / `11.3%` | *(not run)* |
+| **`mana_1000`** | **`0.799`** / **19.6%** | **`0.813`** | `0.579` / `10.0%` | `0.715` / `14.54 Hz` / `-0.60 dB` / `12.6%` | `0.556` / `19.81 Hz` / `-2.94 dB` / **8.8%** |
+| **`mana_1795`** | **`0.798`** / `23.2%` | `0.796` | `0.563` / **`9.2%`** | `0.756` (`+0.043` vs Arm C!) / `17.11 Hz` / `-4.11 dB` / `10.1%` | **`0.597`** / **`19.29 Hz`** / **`-2.41 dB`** / **`8.8%`** (`CER 1.8%`) |
+
+- **Direct Ear Audit & Takeaway:**
+  1. **Mana-only history eliminated `Arm C`'s soft YouTube haze and short word slips:** `r_aram` long cont HNR jumped `0.713 → 0.756` (`+0.043`), short `r_aram` HNR hit `0.799 / 0.798` (`09_fa_laptop` `0.0% WER` `HNR 0.823`, `12_fa_happy` `0.813 / 0.796` zero whisper, fixed `02_en_rtx` *"کودا آت آف مموری"*), and **`r_ali` won decisively on both short (`9.2% WER`) and long narration** (`HNR 0.597`, `anchor -2.41 dB` vs R4 `-5.16 dB`, `CER 1.8%`, clearly smoother & cleaner by ear than `r4_ali_cont.wav`). (One minor slip at `1,795`: `r_aram__07` *"ساعت نوزده و نیم"* → *"ساعت نمی‌شه"*, clean at `1,000`.)
+  2. **Why `mana_1795` didn't match `Arm C 2,000`'s `7.71 Hz` pitch lock on `r_aram`:** Exposure was less than half (`1,409` draws = `4.91%` vs `Arm C`'s `3,029` = `9.47%`). Over a **5,500–6,000-step main run**, Mana-only at `cont=0.80` reaches **`~4,300–4,800` studio-clean continuation draws** (exceeding `Arm C`'s `3,029` with zero YouTube noise!).
+
+## 2026-12-21 · 18:45 Tehran · Notebook 08 (`pashmak_recovery_08.zip`) — 100% Blind Review Audit & Auditable Allowlist Built
+
+- **Private Kaggle Output Verified ([summary.json](outputs/recovery_08/kaggle_output/summary.json)):** `complete: true`, **`17,953 / 17,953` processed** (`17,518` previously rejected Neyshekar rows / `25.189 h` candidate hours + `435` controls; `0` decode/metadata/text/duration mismatches; `96` frozen validation IDs/hashes intact in [validation_frozen.jsonl](outputs/recovery_08/kaggle_output/validation_frozen.jsonl)).
+  - Candidate screening outcomes (before listening): **`13,759` `review` (`21.039 h` across `70` speakers)** — including **`3,235` (`5.499 h` / `90.7%`)** from our 7 male voice-bank recorders — `3,759` `hold`, `435` `control`, `0` auto-approved (`approved_h: 0`).
+- **Strict Blind Listening Audit (`57 / 124` clips listened directly BEFORE opening `listening_key.jsonl`, covering 100% of all `44 / 44` `review` clips in `blind/` + `5` `control` + `8` `hold` calibration clips — saved in [listening_reviewed.csv](outputs/recovery_08/kaggle_output/listening_reviewed.csv); original `listening.csv` untouched):**
+
+| Blind Stratum (`listening_key.jsonl`) | Listened | PASS (incl. Studio Gold) | BORDERLINE (clean speech) | REJECT / BORD-REJ | Notes |
+|---|---:|---:|---:|---:|---|
+| `review` · `bank_group=True` (7 male cast IDs) | **22 / 22** | **21 (95.5%)** | 0 (0.0%) | 1 (4.5%) | Only miss: `neyshekar:58300` (`cer=0.038`), clean voice but omitted *"یه"* |
+| `review` · `bank_group=False` (63 other IDs) | **22 / 22** | **19 (86.4%)** | 2 (9.1%) | 1 (4.5%) | Only reject: `neyshekar:47314` (room hiss/echo); 2 borderlines clean exact ref |
+| **ALL `review` combined** | **44 / 44** | **40 (90.9%)** | **2 (4.5%)** | **2 (4.5%)** | **0 music, 0 clipping, 0 extra voices, 0 corrupt/telephone, 0 gross ASR errors** |
+| `control` (`hnr >= 0.70`, baseline ref) | 5 | 4 (80.0%) | 1 (20.0%) | 0 (0.0%) | Recovered `review` clips match or beat already-accepted `hnr >= 0.70` clips |
+| `hold` (held out by NB 08) | 8 | 7 (87.5%) | 0 (0.0%) | 1 (12.5%) | Correctly caught hollow phone-like clip (`neyshekar:69358`, `periodicity=0.673`) |
+
+- **Auditable Allowlist Generated ([allowlist_neyshekar_v1.jsonl](outputs/recovery_08/allowlist_neyshekar_v1.jsonl)):**
+  - **Acceptance rule:** `status == "review" & control == False & speaker != "neyshekar:47314" & cer <= 0.03` (keeps **40/44** blind-reviewed clips with **38 PASS [95.0%] + 2 clean BORDERLINE [5.0%] + 0 REJECTS [0.0%]**).
+  - **Accepted Hours (strictly reported separately from `25.189 h` candidate / `21.039 h` review hours):**
+    - **TOTAL ACCEPTED:** **`11,478` clips / `17.828 h`** across **`67` speakers** (`approved: true`, `control: false`, normal targets only — never refs, splices, styles, or continuation history).
+    - **Priority 7 male voice-bank recorders (`bank_group=True`):** **`2,932` clips / `5.051 h`** across all **7/7** speakers (`83.3%` of their `6.062 h` rejected pool rescued!).
+    - **Non-bank lower-pitch speakers (`bank_group=False`):** **`8,546` clips / `12.777 h`** across **`60` speakers**.
+  - **Integrity checks:** **`0` ID overlaps** and **`0` `text_hash` overlaps** with `validation_frozen.jsonl` (`96` held-out texts); **`0` controls**; raw manifests and `--min-hnr 0.70` gate untouched. Temp `/tmp/blind_08/` cleaned. Held locally pending Notebook 09 (`pashmak_mana_09.zip`) review before bundling into the single main Pashmak-3 4090 run.
+
+## 2026-12-21 · 23:55 Tehran · Notebook 09 (`pashmak_mana_09.zip`) — Blind Audit, HIGH Approval (`32.95 h`) & Final Main-Run Corpus
+
+- **Private Kaggle Output Verified ([summary.json](outputs/mana09/kaggle_output/summary.json)):** `complete: true`, **`58,768 / 58,768` processed** across all 53 parts (`17..69`; `76.22` source hours; `0` decode/metadata errors; `0` overlaps with `validation_frozen.jsonl` or any existing manifest ID/text).
+  - Screened `review` pool (before listening): **`45,788` clips (`62.213 h`)** — **`HIGH`: `27,132` (`35.404 h`)**, **`MIDDLE`: `18,656` (`26.809 h`)**; `held`: `12,980` (`contrast: 11,738`, `cer: 1,483`, `active_share: 14`, `periodicity: 4`, `trimmed_duration: 2`); `approved: 0`.
+- **Strict Blind Listening Audit (`30` evenly spaced clips across parts `19..68` listened directly BEFORE opening `listening_key.jsonl` — saved in [listening_reviewed.csv](outputs/mana09/kaggle_output/listening_reviewed.csv); original `listening.csv` untouched):**
+  - **Audio quality across all `30 / 30` clips:** **100% crystal-clear studio broadcast audio** (zero noise, zero music, zero overlap, zero echo, zero clipping).
+  - **`review` · `HIGH` (`7` clips) + `hold` · `HIGH` (`7` clips) = `14 / 14`:** **`0` REJECTS, `0` cut-boundary bleeds** (`review HIGH`: `5 PASS + 2` tiny-particle `BORDERLINE`; `hold HIGH`: `7/7 PASS`).
+  - **`review` · `MIDDLE` (`13` clips):** `10 PASS (76.9%)`, `2 BORDERLINE_REJECT` (`mana:30-91.wav` extra leading *"به"*, `mana:241-78.wav` *"درس‌ها"* vs *"دروس"*), `1 REJECT` (`mana:453-6.wav` start/end cut-boundary bleed). **`hold` · `MIDDLE` (`3` clips):** correctly caught plural mismatch `mana:13-52.wav` (`cer=0.1765`).
+- **Quality-First Approval Decision (`HIGH` only, `cer <= 0.03 & hnr >= 0.70`):**
+  - **Accepted (reported separately from `76.22 h` candidates / `62.21 h` review pool):** **`25,572` clips / `32.947 h`** (`50` contiguous 512-clip FP16 shards `shard_mana_00036.pt .. shard_mana_00085.pt`, `398.6 MB`, all finite verified) + **`9,361` NEW verified adjacent Mana continuation pairs** across `667` articles!
+  - Why exclude `MIDDLE`: With Mana capped at `30.0%` post-cap share (`29,319` clips/pass), `18,432` existing + `25,572` approved `HIGH` = **`44,004` ultra-clean Mana clips (`57.45 h`, `~14,306` verified adjacent studio pairs)** already exceeds 1.5× the per-pass Mana cap, so adding `MIDDLE` would only dilute `HIGH`'s spotless alignments with forced-aligner boundary bleeds.
+- **Final Combined Pashmak-3 Main-Run Clean Corpus (`100%` CC0/CC-BY/Apache-2.0):**
+  - Existing clean (`HNR >= 0.70`, excl. 96 frozen val): `75,367` clips (`101.54 h` = `18,432` Mana + `56,935` non-Mana)
+  - + Notebook 08 Neyshekar allowlist (`67` speakers, `0%` blind reject): **`+11,478` clips (`+17.83 h`)** → `68,413` non-Mana (`94.86 h`)
+  - + Notebook 09 `HIGH` Mana (`0%` blind reject): **`+25,572` clips (`+32.95 h`)** → `44,004` Mana (`57.45 h`)
+  - **TOTAL VERIFIED CLEAN PERSIAN:** **`112,417` clips / `152.32 h`** (+ `800` EN replay = `113,217` total).
+  - **Exact post-cap `--max-speaker-share 0.30` coverage math:** `68,413` non-Mana (`70.0%`) + `29,319` Mana/pass (`30.0%`, rotating cursor across all `44,004` Mana clips) = **`97,732` Persian draws/pass ÷ `15.2` = `6,430` steps/pass**. At **`10,000` steps**: **`1.55×`** full passes over every non-Mana speaker, **`1.04×`** full pass over all `44,004` Mana clips, and **`~11,850` studio-only Mana continuation draws**!

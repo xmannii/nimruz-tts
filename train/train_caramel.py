@@ -208,6 +208,18 @@ def main() -> None:
         default=0.0,
         help="Optional max share per speaker in coverage passes (e.g. 0.15 to prevent single-speaker Mana dominance in Stage 2B)",
     )
+    parser.add_argument(
+        "--allowlist",
+        type=Path,
+        default=None,
+        help="Optional audited private recovery allowlist JSONL (id + text_hash + approved=true, control!=true); admitted strictly as normal targets only; requires --frozen-val",
+    )
+    parser.add_argument(
+        "--frozen-val",
+        type=Path,
+        default=None,
+        help="Optional frozen validation JSONL (id + text_hash, e.g. validation_frozen.jsonl) preserving the exact 96 held-out validation texts",
+    )
     parser.add_argument("--push-to-hub", type=str, default="", help="Private HF model repo for checkpoint backup")
     parser.add_argument("--hub-prefix", type=str, default="checkpoints", help="Subfolder inside --push-to-hub repo")
     parser.add_argument("--max-hours", type=float, default=11.0, help="Graceful stop before Kaggle 12h timeout")
@@ -434,6 +446,8 @@ def main() -> None:
         verified_adjacent_only=not args.allow_non_adjacent_continuation,
         max_adjacent_gap_sec=args.max_adjacent_gap_sec,
         continuation_sources=continuation_sources,
+        allowlist_path=args.allowlist,
+        frozen_val_path=args.frozen_val,
         phoneme_drop_prob=args.phoneme_drop_prob,
         include_style_vec=(getattr(raw_model, "style_encoder", None) is not None),
     )
@@ -456,6 +470,9 @@ def main() -> None:
         print(f"Scheduled examples by source: {dict(counts)}", flush=True)
         paired = sum(len(pool) for pool in dataset.by_speaker.values() if len(pool) > 1)
         print(f"Speaker pairing: {paired} eligible clips, {len(dataset.items) - paired} target-only", flush=True)
+        al_stats = getattr(dataset, "allowlist_stats", {})
+        if al_stats.get("enabled") or al_stats.get("frozen_val_clips"):
+            print(f"Auditable recovery/frozen-val: {al_stats}", flush=True)
         if args.continuation_prob > 0.0:
             adj_map = getattr(dataset, "adjacent_prev", {})
             adj_by_src = getattr(dataset, "adjacent_counts_by_source", {})
@@ -509,7 +526,7 @@ def main() -> None:
     def save_checkpoint(cur_step: int) -> None:
         nonlocal best_step, best_loss
         score = None
-        if args.validation_per_source:
+        if args.validation_per_source or args.frozen_val is not None:
             score = validation_loss(model, dataset.validation_samples, rank, world_size,
                                     device, args.precision, args.seed + 20000)
             if not math.isfinite(score):
@@ -577,6 +594,7 @@ def main() -> None:
                     "adjacent_pairs_by_source": getattr(dataset, "adjacent_counts_by_source", {}),
                     "cont_draws_by_source_all_ranks": cont_draws_by_source,
                     "dataset_runtime_stats_all_ranks": all_rank_stats,
+                    "allowlist_stats": getattr(dataset, "allowlist_stats", {}),
                     "phoneme_drop_prob": args.phoneme_drop_prob,
                     "elapsed_h": round((time.monotonic() - t_start) / 3600.0, 3),
                 },

@@ -610,3 +610,108 @@ def test_continuation_sources_history_only_filter_and_counters(tmp_path):
     assert st["cont_src_nava_yt"] == 0
     assert st["cont_src_other"] == 0
     assert st["cont_with_ref"] + st["cont_no_ref"] == st["cont_src_mana"]
+
+
+def test_auditable_allowlist_and_frozen_val_isolation(tmp_path):
+    """Verify --allowlist requires --frozen-val, excludes val overlaps, and keeps admitted rows strictly target-only."""
+    import json
+    from data.phonemize_manifests import fingerprint
+    from train.dataset import CaramelLatentDataset, can_pause_splice, resolve_clean_style, speaker_key
+
+    tok_path = Path("weights/caramel-2/tokenizer.json")
+    if not tok_path.exists():
+        pytest.skip("Caramel-2 tokenizer not present locally")
+
+    val_text = "این یک جمله آزمایشی برای اعتبارسنجی است."
+    rec_text = "صدای مردانه استودیویی که قبلا به اشتباه حذف شده بود."
+    items = [
+        {"id": "mana:1-1.wav", "source": "mana", "speaker": "mana:spk0", "lang": "fa", "text": val_text, "hnr": 0.85, "dur": 4.0, "latents": torch.zeros((12, 4, 64), dtype=torch.float16)},
+        {"id": "mana:2-1.wav", "source": "mana", "speaker": "mana:spk0", "lang": "fa", "text": "سلام صبح بخیر", "hnr": 0.85, "dur": 3.0, "latents": torch.zeros((12, 4, 64), dtype=torch.float16)},
+        {"id": "neyshekar:100", "source": "neyshekar", "speaker": "neyshekar:42", "lang": "fa", "text": rec_text, "hnr": 0.62, "dur": 5.0, "style": "happy", "latents": torch.zeros((14, 4, 64), dtype=torch.float16)},
+        {"id": "neyshekar:101", "source": "neyshekar", "speaker": "neyshekar:42", "lang": "fa", "text": val_text, "hnr": 0.60, "dur": 4.0, "latents": torch.zeros((12, 4, 64), dtype=torch.float16)},
+        {"id": "neyshekar:102", "source": "neyshekar", "speaker": "neyshekar:42", "lang": "fa", "text": "ردیف تایید نشده", "hnr": 0.60, "dur": 3.0, "latents": torch.zeros((12, 4, 64), dtype=torch.float16)},
+        {"id": "neyshekar:103", "source": "neyshekar", "speaker": "neyshekar:42", "lang": "fa", "text": "کنترل عادی", "hnr": 0.60, "dur": 3.0, "latents": torch.zeros((12, 4, 64), dtype=torch.float16)},
+        {"id": "replay_00000", "source": "caramel2_replay", "speaker": "caramel-2-female", "lang": "en", "text": "Hello world.", "hnr": 0.80, "dur": 2.0, "latents": torch.zeros((10, 4, 64), dtype=torch.float16)},
+    ]
+    torch.save(items, tmp_path / "shard_00000.pt")
+
+    frozen_p = tmp_path / "validation_frozen.jsonl"
+    frozen_p.write_text(json.dumps({"id": "mana:1-1.wav", "text_hash": fingerprint(val_text)}) + "\n", encoding="utf-8")
+
+    allow_p = tmp_path / "allowlist.jsonl"
+    allow_rows = [
+        {"id": "neyshekar:100", "text_hash": fingerprint(rec_text), "approved": True, "control": False},
+        {"id": "neyshekar:101", "text_hash": fingerprint(val_text), "approved": True, "control": False},   # overlaps val text -> must block!
+        {"id": "neyshekar:102", "text_hash": fingerprint("ردیف تایید نشده"), "approved": False, "control": False},  # unapproved -> must ignore!
+        {"id": "neyshekar:103", "text_hash": fingerprint("کنترل عادی"), "approved": True, "control": True},  # control -> must ignore!
+    ]
+    allow_p.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in allow_rows) + "\n", encoding="utf-8")
+
+    # Allowlist without frozen-val MUST fail
+    with pytest.raises(ValueError, match="requires --frozen-val"):
+        CaramelLatentDataset(data_dir=tmp_path, tokenizer_path=tok_path, min_hnr=0.70, allowlist_path=allow_p)
+
+    ds = CaramelLatentDataset(
+        data_dir=tmp_path,
+        tokenizer_path=tok_path,
+        min_hnr=0.70,
+        allowlist_path=allow_p,
+        frozen_val_path=frozen_p,
+        coverage=True,
+        schedule_size=8,
+        schedule_seed=42,
+    )
+    assert len(ds.validation_samples) == 1
+    ids = {r["id"] for r in ds.items}
+    assert "neyshekar:100" in ids
+    assert "mana:1-1.wav" not in ids
+    assert "neyshekar:101" not in ids
+    assert "neyshekar:102" not in ids
+    assert "neyshekar:103" not in ids
+    assert ds.allowlist_stats["admitted_clips"] == 1
+    assert ds.allowlist_stats["val_overlap_blocked"] == 1
+    assert ds.allowlist_stats["unapproved_ignored"] == 1
+    assert ds.allowlist_stats["controls_ignored"] == 1
+
+    rec = next(r for r in ds.items if r["id"] == "neyshekar:100")
+    assert speaker_key(rec) is None
+    assert resolve_clean_style(rec) == "normal"
+    assert can_pause_splice(rec) is False
+    assert ("neyshekar", "neyshekar:42") not in ds.by_speaker
+
+
+def test_post_cap_max_speaker_share_exact_and_rotating():
+    """Verify max_speaker_share enforces exact post-cap share AND rotates through all dominant-speaker clips."""
+    from train.dataset import coverage_schedule
+
+    items = []
+    # 60 Mana clips (dominant single narrator), 70 non-Mana clips across 35 speakers, 10 EN replay
+    for i in range(60):
+        items.append({"id": f"mana:1-{i}.wav", "source": "mana", "speaker": "mana:mana_spk0"})
+    for i in range(70):
+        items.append({"id": f"neyshekar:{i}", "source": "neyshekar", "speaker": f"neyshekar:{i % 35}"})
+    for i in range(10):
+        items.append({"id": f"replay:{i}", "source": "caramel2_replay", "speaker": "caramel-2-female"})
+
+    # Request max_speaker_share=0.30 -> cap = floor(0.30 * 70 / 0.70) = 30 per pass -> exact 30 / 100 = 30.0%!
+    # Over 2 full Persian passes (200 Persian draws = 211 total w/ 5% replay), all 60 Mana clips must appear!
+    sched = coverage_schedule(items, total=211, seed=42, max_speaker_share=0.30)
+    fa_idxs = [i for i in sched if items[i]["source"] != "caramel2_replay"]
+    mana_idxs = [i for i in fa_idxs if items[i]["source"] == "mana"]
+    assert len(fa_idxs) == 200
+    assert len(mana_idxs) == 60  # exact 30.0% of 200 Persian draws
+    assert len(set(mana_idxs)) == 60  # rotated through ALL 60 unique Mana clips across the 2 passes!
+
+    # Deterministic repeatability check
+    assert sched == coverage_schedule(items, total=211, seed=42, max_speaker_share=0.30)
+
+    # Edge case: impossible cap (only 2 speakers, requesting 0.30) must equalize without dividing by zero
+    two_spk = (
+        [{"id": f"m:{i}", "source": "mana", "speaker": "mana:mana_spk0"} for i in range(10)]
+        + [{"id": f"n:{i}", "source": "neyshekar", "speaker": "neyshekar:1"} for i in range(4)]
+        + [{"id": "e:0", "source": "caramel2_replay", "speaker": "caramel-2-female"}]
+    )
+    sched2 = coverage_schedule(two_spk, total=100, seed=7, max_speaker_share=0.30)
+    fa2 = [i for i in sched2 if two_spk[i]["source"] != "caramel2_replay"]
+    m2 = sum(1 for i in fa2 if two_spk[i]["source"] == "mana")
+    assert abs(m2 / len(fa2) - 0.5) < 0.08

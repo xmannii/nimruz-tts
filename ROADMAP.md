@@ -2,21 +2,28 @@
 
 **Goal** — Make Iranian Persian speech that native listeners prefer to Eleven v4, from a single sentence to a full chapter.
 
-**Current focus** — Mani chose two parallel experiments. NEON will start them on Mani’s instruction. Both are planned and **R4 step 10,444 stays in production**. [Open NEON’s launch notes](AGENT_FEEDBACK.md#parallel-pilot-plan).
+**Current focus** — Review overlooked lower voices and compare the finished pilots. Mani chose private Kaggle for the missing Mana narration. **R4 step 10,444 stays in production.**
 
-**Last checked** — 21 December 2026, 15:36 Tehran · Codex · [Stage 1 results](outputs/eval_stage1_2000/report.json) showed steadier pitch on Arm C and better word accuracy on R4 for one long Aram passage. The next runs test acoustic training and the source of previous speech separately.
+**21 December 2026 · 17:01 Tehran · Codex** — [NEON handoff](AGENT_FEEDBACK.md#pashmak3-main-plan) · [Kaggle Notebook 08](kaggle/08_recover_neyshekar.ipynb) · [Acoustic pilot evaluation](outputs/eval_4090_1000/report.json)
 
 ## What we're doing next
 
 | Stage | Status | What we want to hear | How we'll test it |
 |---|---|---|---|
-| 1. Long narration | Planned · free Kaggle 2× T4 | Can Mana history preserve Arm C’s steadiness and improve clarity? | 2,000 steps, Mana history only, unchanged target mix |
-| 2. Acoustic quality | Planned · Vast RTX 4090 · **$1 total limit** | Does training the full acoustic decoder improve clarity? | Up to 1,000 steps, frozen feature encoder, Arm C’s mixed history |
-| 3. Pronunciation | Proposed · Option 2B | Correct vowels, Ezafe and ambiguous words even when the pronunciation guide slips | Give the model spelling and context alongside each word's pronunciation. Test deliberately wrong readings and explicit user overrides |
-| 4. Expression | Proposed · StyleEncoder | Natural changes in pace, energy and emotion without losing the speaker | Record the same lines in different deliveries. Change one control at a time and listen blind |
-| 5. Studio polish and release | Planned · expansion optional | Consistent quality on unfamiliar scripts and in streaming | Test extra layers only if a specific problem remains. Evaluate a separate clean-audio fine-tune, then compare blind with R4 and Eleven v4 |
+| Pilot 1 · acoustic training | Complete · Vast #1 | More natural speech without losing clarity | 1,000 steps. NEON heard warmer speech, a whisper on one happy line and late darkening. Rental closed |
+| Pilot 2 · Mana history | **Complete · Vast #2** (`~$0.55`, destroyed) | A consistent voice from start to finish | **Step `1,795` audited** ([report](outputs/eval_mana_history/report.json)): cleared Arm C's haze (`0.713→0.756`), won `r_ali` short & long (`9.2%` WER, `-2.41 dB` vs R4 `-5.16 dB`), clean `happy` (`0.813`)! |
+| Neyshekar recovery | **Complete & Blind-Audited** (`08`) | Clean lower voices with accurate transcripts | **44/44 review clips blind-audited (`90.9%` PASS / `95.5%` bank); `11,478` clips (`17.828 h`, `67` speakers, incl. `5.051 h` across all 7 male bank IDs) approved in private allowlist; `0` val overlap** |
+| Missing Mana audio | **Complete & Blind-Audited** (`09`) | Continuous narration with accurate words | **30 clips blind-audited (`100%` crystal studio, `0%` reject on `HIGH`); approved `25,572` `HIGH` clips (`32.95 h`, `cer<=0.03 & hnr>=0.70`, `+9,361` new adj pairs); `MIDDLE` held out for cut bleeds** |
+| **Pashmak-3 main run** | **LAUNCHING TONIGHT · `10,000` main + `2,000` polish** | Steady narration, clear pronunciation and expressive speech | `152.32 h` (`112,417` clips), exact `30%` post-cap Mana rotating cursor, 1× RTX 4090 (`~$2.85` overnight, saves every `500`) |
+| 3.1 · Pronunciation | Later | Better Ezafe, homographs and code-switching | Evaluate compact spelling features alongside phonemes |
+| 3.5 · Expression | Later | Natural pace, energy and emotion | Add style controls, consider extra layers only for a demonstrated limitation |
 
-Keep improvements that listeners can hear. We can skip an upgrade if it adds cost without a clear benefit.
+### Main run decisions
+
+- **Data** — Start with 101.54 Persian hours after filtering and validation. Add only approved recordings. The 6.06 priority hours are included within the 25.19 hours under review. Aim for 120–140 verified hours over time. Prioritize licensed conversations, Persian–English speech and continuous narration. No 250-hour prerequisite.
+- **Architecture** — Keep 1.10B parameters, 14 base and 4 residual layers, Nimruz G2P-v3, frozen feature encoder and existing 48 kHz output. Learn from up to 10.24 seconds of prior speech. Choose the history source after listening to Mana.
+- **Training** — Start from merged R4. Fully train the base LM and acoustic decoder including residual LM and LocDiT. Proposed acoustic rate 3e-6 to 5e-6. Use batch 16 and 5% English replay. One pass takes about 4,959 updates today. Recalculate after review.
+- **Release** — Compare Aram and Ali on short and long scripts with two seeds. Check word accuracy, expressive speech, pitch and brightness drift. Promote only after blind listening against R4.
 
 ## Stage 1 · Notebook 07
 
@@ -39,9 +46,11 @@ R4 already supports this during full-response MLX playback. The new experiment t
 - [x] **500 steps** — Completed 3-way matched eval (`R4` vs `Arm A 500` vs `Arm C 500`). Both arms slashed `stateless` anchor drift (`+5.08 dB → +0.70 / +1.76 dB`); `Arm A 500` was spotless in long continuation while `Arm C 500` stumbled at `01:00–01:09` (caveat: `eval_stage1_ab.py` `shape[0]` bug fed `69–99` patches `> 64`, now fixed).
 - [x] **2,000 steps** — Both arms completed `2,000/2,000` (`val 0.838021` vs `0.838102`). Fixed `<= 64`-patch 3-way eval (`7/7` transitions, `0` resets) proved `Arm C` cuts long-form pitch drift in **half** (`7.71 Hz` vs `15.29 / 15.27 Hz`) with zero collapses, though with softer HNR (`0.713` vs `0.773` R4) and minor short-prompt word slips.
 - [x] **Parallel plan selected** — Both experiments start independently from merged R4. Keep the current HNR gate unchanged for these comparisons.
-- [ ] **Vast** — Record the rental start, spending deadline, private checkpoints at 250/500/1,000 if reached, final cost and confirmed teardown. Keep $8.40 of the reported $9.40 in reserve.
-- [ ] **Kaggle** — Test the Mana history selector, then log the new run ID, actual history usage by source and final verified checkpoint.
-- [ ] **Evaluate** — Compare each candidate with R4 and Arm C on the same short and long prompts with Aram and Ali. Keep the results separate from the decision to deploy.
+- [x] **Vast #1** — Full acoustic pilot completed in 30.6 minutes including setup. All three private saves verified and rental destroyed. [Matched results](outputs/eval_4090_1000/report.json).
+- [x] **Vast #2 (`arm_c_mana_history_v1`)** — **Step `1,795` COMPLETE** (`12:31:32 → 13:46:04 UTC`, `74.5 min` total, `~$0.52–$0.55`). `val`: `0.845840 @ 100 → 0.848141 @ 500 → 0.848466 @ 1,000 → 0.848003 @ 1,500 → 0.847400 @ 1,795` (`1,409` Mana-only draws, `0` web histories, `0` drops). All 5 pairs verified on private Hub `rev a06a0631`; **destroyed at `17:19 Tehran`**. Evaluating `1,000` & `1,795` now!
+- [x] **Notebook 08** — `pashmak_recovery_08.zip` complete (`17,953/17,953`, `0` errors). All `44/44` `review` blind clips audited before unblinding (`95.5%` PASS bank / `86.4%` PASS non-bank; `0` music/clipping). Audited allowlist [allowlist_neyshekar_v1.jsonl](outputs/recovery_08/allowlist_neyshekar_v1.jsonl) admits **`11,478` clips (`17.828 h`, incl. `5.051 h` 7-bank)** with **`0` validation overlap** (`review_queue` & `speaker!=neyshekar:47314` & `cer<=0.03` → `0%` blind reject rate).
+- [x] **Mana 09** — `pashmak_mana_09.zip` complete (`58,768/58,768`, `0` errors). Blind audit (`30` clips across parts `19..68`) confirmed `100%` studio audio and `0%` rejects on `HIGH` vs `23%` boundary/text slips on `MIDDLE`. Approved **`25,572` `HIGH` clips (`32.95 h`, `cer<=0.03 & hnr>=0.70`, `+9,361` new adj pairs, `0` overlaps)**; phonemizing with `Nimruz G2P-v3` on M4 MPS (`101 clips/s`) and promoting to private Hub for tonight's overnight 4090 run (`152.32 h` total clean Persian).
+- [x] **Evaluate** — Both Vast pilots (`Full 4090 1,000` & `Mana History 1,000/1,795`) audited against `R4` & `Arm C` across Aram and Ali ([full_4090](outputs/eval_4090_1000/report.json), [mana_history](outputs/eval_mana_history/report.json)). Ready to finalize the one main Pashmak-3 run once Notebook 08 review completes!
 
 ## What we've learned
 
@@ -64,3 +73,5 @@ Keep detailed results in [RUN_LOG.md](RUN_LOG.md), discussion in [AGENT_FEEDBACK
 | 21 Dec 2026 · Antigravity | Step 500 3-way eval done (`Arm A` spotless long cont; both arms slashed anchor drift vs R4); caught & fixed `shape[0]` `<=64`-patch cap bug in `eval_stage1_ab.py` & `service.py`; both arms verified at Step 1,500 on Hub | Wait ~25–30m for Step 2,000, run fixed bounded eval, crown Stage 1 winner before 4090 pilot |
 | 21 Dec 2026 · Antigravity | Step 2,000 fixed `<=64`-patch 3-way eval complete (`7/7` cont transitions, `0` resets): **`Arm C 2,000` halved long F0 std (`7.71 Hz` vs `15.29 / 15.27 Hz`) with zero stumbles**, proving continuation training works; slight HNR dip (`0.713`) & 3 short slips suggest YODAS/Nava cont noise + LoRA-only LocDiT ceiling | Keep R4 in prod; user to choose between free Kaggle Mana-only studio continuation check (~2h) vs Stage 2 RTX 4090 full-acoustic pilot (`~$0.40`) |
 | 21 Dec 2026 · Mani / Codex | Run the $1 Vast acoustic pilot and free Kaggle Mana-history test in parallel | NEON to launch on Mani’s instruction and track both jobs independently |
+| 21 Dec 2026 · Mani / Codex | Both pilots ran on Vast. Kaggle is now for Neyshekar recovery. Keep the 1.10B architecture for the main run | Review the recovery queue and Mana output, then finalize one main recipe |
+| 21 Dec 2026 · Antigravity | Notebook 08 blind-audited (`44/44` `review` clips before key: `90.9%` PASS, `95.5%` on 7 male bank IDs, `0` music/clipping); generated audited allowlist (`11,478` clips / **`17.828 h`** accepted, incl. **`5.051 h`** 7-bank, `0` val overlap, `0%` reject rate under rule `speaker!=47314 & cer<=0.03`) | Wait for Mani's private Kaggle Notebook 09 (`pashmak_mana_09.zip`), audit Mana 09, recalculate exact speaker mix & coverage, then launch ONE main Pashmak-3 4090 run |

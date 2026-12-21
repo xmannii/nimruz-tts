@@ -66,6 +66,22 @@ LONG_PASSAGE_CHUNKS: List[str] = [
     ANCHOR_SENTENCE,
 ]
 
+LONG_PASSAGE_CHUNKS_P2: List[str] = [
+    "کتابخانه‌ی مرکزی شهر هر صبح ساعت هشت درهایش را به روی پژوهشگران و دانشجویان باز می‌کند.",
+    "در طبقه‌ی دوم، قفسه‌های بلند تاریخ معاصر و ادبیات فارسی در سکوت کامل ردیف شده‌اند.",
+    "بسیاری از نویسندگان ترجیح می‌دهند پیش از شلوغی ظهر، یادداشت‌های روزانه‌ی خود را همین‌جا بنویسند.",
+    "نور ملایم آفتاب از پنجره‌های بزرگ شرقی می‌تابد و فضای سالن مطالعه را گرم و آرام نگه می‌دارد.",
+    "در گوشه‌ای دیگر، گروهی از مهندسان جوان درباره طراحی سامانه‌های صوتی و پردازش زبان گفت‌وگو می‌کنند.",
+    "آن‌ها می‌دانند که برای رسیدن به کیفیت استودیویی، باید هر جمله با تلفظ درست و لحنی پیوسته خوانده شود.",
+    "اگر ریتم خوانش ناگهان تغییر کند یا صدای گوینده خسته به نظر برسد، تمرکز شنونده خیلی سریع از بین می‌رود.",
+    "کتابخانه‌ی مرکزی شهر هر صبح ساعت هشت درهایش را به روی پژوهشگران و دانشجویان باز می‌کند.",
+]
+
+PASSAGES: Dict[str, List[str]] = {
+    "p1": LONG_PASSAGE_CHUNKS,
+    "p2": LONG_PASSAGE_CHUNKS_P2,
+}
+
 FAST_SHORT_INDICES_ARAM = [1, 2, 4, 6, 8]  # 02_en_rtx, 04_en_suffix, 07_fa_money_date, 09_fa_laptop, 12_fa_happy
 FAST_SHORT_INDICES_ALI = [2, 4, 6]  # 04_en_suffix, 07_fa_money_date, 09_fa_laptop
 
@@ -190,6 +206,8 @@ def main() -> None:
     ap.add_argument("--best-of", type=int, default=None)
     ap.add_argument("--fast", action="store_true", help="Fast ~6-8 min pass: 5+3 key short prompts, best_of=1, steps=12/10, full 8-chunk long narration")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--long-voices", type=str, default="r_aram", help="Comma-separated voices for long narration (e.g. 'r_aram' or 'r_aram,r_ali')")
+    ap.add_argument("--passage", choices=("p1", "p2"), default="p1", help="Long narration passage ('p1' or unseen 'p2')")
     ap.add_argument("--max-prev-patches", type=int, default=64)
     ap.add_argument("--skip-rebake", action="store_true")
     args = ap.parse_args()
@@ -199,6 +217,12 @@ def main() -> None:
         args.long_steps = 10 if args.fast else 12
     if args.best_of is None:
         args.best_of = 1 if args.fast else 2
+
+    long_voices = [v.strip() for v in args.long_voices.split(",") if v.strip()]
+    for lv in long_voices:
+        if lv not in MASTERED_REFS:
+            raise ValueError(f"Unknown long voice {lv!r}; expected subset of {list(MASTERED_REFS)}")
+    passage_chunks = PASSAGES[args.passage]
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     model_specs: List[Tuple[str, Path]] = []
@@ -210,7 +234,7 @@ def main() -> None:
     g2p = NegaraG2P(checkpoint_dir=args.g2p_dir, device="cpu", num_beams=1)
     short_raws = [p[2] for p in SHORT_PROMPTS]
     short_phs = g2p.convert_batch(short_raws, normalize=True, phonemize_latin=True)
-    long_phs = g2p.convert_batch(LONG_PASSAGE_CHUNKS, normalize=True, phonemize_latin=True)
+    long_phs = g2p.convert_batch(passage_chunks, normalize=True, phonemize_latin=True)
     del g2p
     gc.collect()
 
@@ -269,84 +293,91 @@ def main() -> None:
                 }
                 print(f"  [short] {voice}__{pid:16s} | dur={len(audio)/sr:5.2f}s | hnr={report['short'][mname][f'{voice}__{pid}']['hnr']:.3f}", flush=True)
 
-        # Long 8-chunk narration on r_aram: stateless vs strictly bounded 64-patch continuation
+        # Long 8-chunk narration across requested voices: stateless vs strictly bounded 64-patch continuation
         report["long"][mname] = {}
-        for mode in ("stateless", "bounded_cont"):
-            chunks_audio: List[np.ndarray] = []
-            chunk_metrics: List[Dict[str, Any]] = []
-            prev_text: str | None = None
-            prev_patches = None
-            prev_n_patches = 0
-            cont_chunks_fed = 0
-            cont_resets = 0
-            for ci, (raw_c, ph_c) in enumerate(zip(LONG_PASSAGE_CHUNKS, long_phs)):
-                t0 = time.perf_counter()
-                fed_prev = prev_n_patches if (mode == "bounded_cont" and prev_patches is not None) else 0
-                if fed_prev > 0:
-                    cont_chunks_fed += 1
-                res_c, patches_c = backend.synthesize_with_patches(
-                    text=ph_c,
-                    voice="r_aram",
-                    style="normal",
-                    steps=args.long_steps,
-                    best_of=args.best_of,
-                    seed=args.seed + ci,
-                    prev_text=prev_text if mode == "bounded_cont" else None,
-                    prev_patches=prev_patches if mode == "bounded_cont" else None,
-                )
-                audio_c, sr = res_c.audio, res_c.sample_rate
-                n_patches_c = count_audio_patches(patches_c)
-                chunks_audio.append(audio_c)
-                chunk_metrics.append({
-                    "chunk_idx": ci,
-                    "raw": raw_c,
-                    "dur_s": round(len(audio_c) / sr, 2),
-                    "wall_s": round(time.perf_counter() - t0, 2),
-                    "hnr": round(float(compute_hnr(audio_c, sr)), 3),
-                    "f0_hz": round(estimate_f0_hz(audio_c, sr), 1),
-                    "tilt_db": round(high_band_ratio_db(audio_c, sr), 2),
-                    "n_patches": n_patches_c,
-                    "prev_patches_fed": fed_prev,
-                })
-                if mode == "bounded_cont":
-                    if 0 < n_patches_c <= args.max_prev_patches:
-                        prev_text = ph_c
-                        prev_patches = patches_c
-                        prev_n_patches = n_patches_c
-                    else:
-                        # Bounded cap: reset rather than feeding out-of-distribution >64-patch history
-                        prev_text = None
-                        prev_patches = None
-                        prev_n_patches = 0
-                        if ci < len(LONG_PASSAGE_CHUNKS) - 1:
-                            cont_resets += 1
+        multi_long = len(long_voices) > 1 or long_voices != ["r_aram"]
+        for lvoice in long_voices:
+            for mode in ("stateless", "bounded_cont"):
+                chunks_audio: List[np.ndarray] = []
+                chunk_metrics: List[Dict[str, Any]] = []
+                prev_text: str | None = None
+                prev_patches = None
+                prev_n_patches = 0
+                cont_chunks_fed = 0
+                cont_resets = 0
+                for ci, (raw_c, ph_c) in enumerate(zip(passage_chunks, long_phs)):
+                    t0 = time.perf_counter()
+                    fed_prev = prev_n_patches if (mode == "bounded_cont" and prev_patches is not None) else 0
+                    if fed_prev > 0:
+                        cont_chunks_fed += 1
+                    res_c, patches_c = backend.synthesize_with_patches(
+                        text=ph_c,
+                        voice=lvoice,
+                        style="normal",
+                        steps=args.long_steps,
+                        best_of=args.best_of,
+                        seed=args.seed + ci,
+                        prev_text=prev_text if mode == "bounded_cont" else None,
+                        prev_patches=prev_patches if mode == "bounded_cont" else None,
+                    )
+                    audio_c, sr = res_c.audio, res_c.sample_rate
+                    n_patches_c = count_audio_patches(patches_c)
+                    chunks_audio.append(audio_c)
+                    chunk_metrics.append({
+                        "chunk_idx": ci,
+                        "raw": raw_c,
+                        "dur_s": round(len(audio_c) / sr, 2),
+                        "wall_s": round(time.perf_counter() - t0, 2),
+                        "hnr": round(float(compute_hnr(audio_c, sr)), 3),
+                        "f0_hz": round(estimate_f0_hz(audio_c, sr), 1),
+                        "tilt_db": round(high_band_ratio_db(audio_c, sr), 2),
+                        "n_patches": n_patches_c,
+                        "prev_patches_fed": fed_prev,
+                    })
+                    if mode == "bounded_cont":
+                        if 0 < n_patches_c <= args.max_prev_patches:
+                            prev_text = ph_c
+                            prev_patches = patches_c
+                            prev_n_patches = n_patches_c
+                        else:
+                            # Bounded cap: reset rather than feeding out-of-distribution >64-patch history
+                            prev_text = None
+                            prev_patches = None
+                            prev_n_patches = 0
+                            if ci < len(passage_chunks) - 1:
+                                cont_resets += 1
 
-            stitched = stitch_audio_chunks(chunks_audio, [240] * (len(chunks_audio) - 1), rate=SR)
-            wav_long = (m_out / f"long_r_aram__{mode}.wav").resolve()
-            sf.write(wav_long, stitched, SR, subtype="PCM_24")
-            f0s = [c["f0_hz"] for c in chunk_metrics if c["f0_hz"] > 0]
-            tilts = [c["tilt_db"] for c in chunk_metrics]
-            delta_anchor = round(chunk_metrics[-1]["tilt_db"] - chunk_metrics[0]["tilt_db"], 2)
-            report["long"][mname][mode] = {
-                "wav": str(wav_long),
-                "total_dur_s": round(len(stitched) / SR, 2),
-                "mean_hnr": round(float(np.mean([c["hnr"] for c in chunk_metrics])), 3),
-                "f0_std_hz": round(float(np.std(f0s)), 2) if f0s else 0.0,
-                "f0_range_hz": round(float(max(f0s) - min(f0s)), 2) if f0s else 0.0,
-                "tilt_std_db": round(float(np.std(tilts)), 2),
-                "anchor_delta_db": delta_anchor,
-                "anchor_abs_drift_db": round(abs(delta_anchor), 2),
-                "cont_chunks_fed": cont_chunks_fed,
-                "cont_resets": cont_resets,
-                "chunks": chunk_metrics,
-            }
-            print(
-                f"  [long:{mode:12s}] dur={report['long'][mname][mode]['total_dur_s']:5.1f}s | "
-                f"hnr={report['long'][mname][mode]['mean_hnr']:.3f} | "
-                f"f0_std={report['long'][mname][mode]['f0_std_hz']:.2f}Hz | "
-                f"anchor_drift={delta_anchor:+.2f}dB | fed={cont_chunks_fed}/{len(LONG_PASSAGE_CHUNKS)-1} resets={cont_resets}",
-                flush=True,
-            )
+                stitched = stitch_audio_chunks(chunks_audio, [240] * (len(chunks_audio) - 1), rate=SR)
+                p_tag = f"_{args.passage}" if args.passage != "p1" else ""
+                wav_long = (m_out / f"long_{lvoice}{p_tag}__{mode}.wav").resolve()
+                sf.write(wav_long, stitched, SR, subtype="PCM_24")
+                f0s = [c["f0_hz"] for c in chunk_metrics if c["f0_hz"] > 0]
+                tilts = [c["tilt_db"] for c in chunk_metrics]
+                delta_anchor = round(chunk_metrics[-1]["tilt_db"] - chunk_metrics[0]["tilt_db"], 2)
+                lkey = f"{lvoice}__{mode}" if multi_long else mode
+                report["long"][mname][lkey] = {
+                    "voice": lvoice,
+                    "passage": args.passage,
+                    "mode": mode,
+                    "wav": str(wav_long),
+                    "total_dur_s": round(len(stitched) / SR, 2),
+                    "mean_hnr": round(float(np.mean([c["hnr"] for c in chunk_metrics])), 3),
+                    "f0_std_hz": round(float(np.std(f0s)), 2) if f0s else 0.0,
+                    "f0_range_hz": round(float(max(f0s) - min(f0s)), 2) if f0s else 0.0,
+                    "tilt_std_db": round(float(np.std(tilts)), 2),
+                    "anchor_delta_db": delta_anchor,
+                    "anchor_abs_drift_db": round(abs(delta_anchor), 2),
+                    "cont_chunks_fed": cont_chunks_fed,
+                    "cont_resets": cont_resets,
+                    "chunks": chunk_metrics,
+                }
+                print(
+                    f"  [long:{lvoice}:{args.passage}:{mode:12s}] dur={report['long'][mname][lkey]['total_dur_s']:5.1f}s | "
+                    f"hnr={report['long'][mname][lkey]['mean_hnr']:.3f} | "
+                    f"f0_std={report['long'][mname][lkey]['f0_std_hz']:.2f}Hz | "
+                    f"anchor_drift={delta_anchor:+.2f}dB | fed={cont_chunks_fed}/{len(passage_chunks)-1} resets={cont_resets}",
+                    flush=True,
+                )
 
         backend._executor.shutdown(wait=True)
         del backend
@@ -365,7 +396,7 @@ def main() -> None:
             row["cer"] = round(cer, 4)
         for mode, lrow in report["long"][mname].items():
             wav, sr = sf.read(lrow["wav"], dtype="float32")
-            ref_full = " ".join(LONG_PASSAGE_CHUNKS)
+            ref_full = " ".join(passage_chunks)
             hyp = transcribe_nava(proc, asr, device, wav, sr)
             wer, cer = wer_cer(ref_full, hyp)
             lrow["nava_asr"] = hyp
