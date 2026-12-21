@@ -10,9 +10,9 @@
 set -euo pipefail
 
 : "${HF_TOKEN:?Set HF_TOKEN (write token for private xmanii repos)}"
-MODE="${MODE:-pilot}"                           # pilot (1000 steps w/ built-in 20-step health gate) or smoke (100 steps)
+MODE="${MODE:-pilot}"                           # pilot (full acoustic 1000 steps), mana_history (LoRA Mana-only 2000 steps), or smoke (100 steps)
 CONTINUATION_PROB="${CONTINUATION_PROB:-0.80}"  # match Arm C (0.80) or control (0.0)
-CONTINUATION_SOURCES="${CONTINUATION_SOURCES:-}" # empty = Arm C mixed 9,544 pairs; or e.g. 'mana'
+CONTINUATION_SOURCES="${CONTINUATION_SOURCES:-}" # empty = Arm C mixed 9,544 pairs; auto 'mana' for MODE=mana_history
 MAX_HOURS="${MAX_HOURS:-0.90}"                  # hard training cap inside $1 total rental budget
 WORK_DIR="${WORK_DIR:-/tmp/p3_4090}"
 OUT_REPO="${OUT_REPO:-xmanii/pashmak-3-ckpts}"
@@ -30,6 +30,7 @@ if [ "$SKIP_PIP" != "1" ]; then
   fi
 fi
 
+ARCH_ARGS=(--full-model --freeze-feat-encoder)
 if [ "$MODE" = "smoke" ]; then
   MAX_STEPS=100
   HUB_PREFIX="pilot_4090_full_frozen_fe_smoke"
@@ -42,8 +43,16 @@ elif [ "$MODE" = "pilot" ]; then
   RUN_ID="pashmak3-4090-full-frozen-fe-v1"
   FIRST_SAVE=250
   SAVE_EVERY=500
+elif [ "$MODE" = "mana_history" ]; then
+  MAX_STEPS=2000
+  HUB_PREFIX="arm_c_mana_history_v1"
+  RUN_ID="pashmak3-arm-c-mana-history-v1"
+  FIRST_SAVE=100
+  SAVE_EVERY=500
+  CONTINUATION_SOURCES="${CONTINUATION_SOURCES:-mana}"
+  ARCH_ARGS=(--full-base-lm --lora-r 64 --lora-alpha 64 --lora-dropout 0.05)
 else
-  echo "Unknown MODE=$MODE (expected 'smoke' or 'pilot')" >&2
+  echo "Unknown MODE=$MODE (expected 'pilot', 'mana_history', or 'smoke')" >&2
   exit 1
 fi
 
@@ -74,8 +83,7 @@ python -m train.train_caramel \
   --data-dir "$WORK_DIR/latents" \
   --out-dir "$WORK_DIR/out/$HUB_PREFIX" \
   --precision bf16 \
-  --full-model \
-  --freeze-feat-encoder \
+  "${ARCH_ARGS[@]}" \
   --text-mode phoneme \
   --phoneme-map "$WORK_DIR/latents/phonemes_pashmak25_g2pv3.jsonl" \
   --coverage \
