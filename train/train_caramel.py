@@ -150,6 +150,7 @@ def main() -> None:
     parser.add_argument("--extra-res-layers", type=int, default=0, help="Zero-init TransformerBlocks appended to residual_lm")
     parser.add_argument("--enable-style-encoder", action="store_true", help="Attach zero-init 10D ContinuousStyleEncoder to base_lm + LocDiT")
     parser.add_argument("--continuation-prob", type=float, default=0.0, help="Probability of rolling audio-continuation training pairs")
+    parser.add_argument("--max-prev-patches", type=int, default=64, help="Max previous-chunk audio patches for continuation (64 = 10.24s)")
     parser.add_argument("--max-adjacent-gap-sec", type=float, default=2.5, help="Max inter-utterance gap (seconds) for verified adjacent continuation pairs")
     parser.add_argument("--allow-non-adjacent-continuation", action="store_true", help="Fallback to random same-speaker continuation if no verified adjacent pair exists")
     parser.add_argument("--phoneme-drop-prob", type=float, default=0.0, help="Word-level Persian phoneme dropout probability in hybrid mode")
@@ -420,6 +421,7 @@ def main() -> None:
         exclude_sources=[s.strip() for s in args.exclude_sources.split(",") if s.strip()],
         max_speaker_share=args.max_speaker_share,
         continuation_prob=args.continuation_prob,
+        max_prev_patches=args.max_prev_patches,
         verified_adjacent_only=not args.allow_non_adjacent_continuation,
         max_adjacent_gap_sec=args.max_adjacent_gap_sec,
         phoneme_drop_prob=args.phoneme_drop_prob,
@@ -505,6 +507,23 @@ def main() -> None:
                 best_step, best_loss = cur_step, score
             if is_main:
                 print(f"[validation] step={cur_step} loss={score:.6f} best_step={best_step} best_loss={best_loss:.6f}", flush=True)
+        raw_stats = getattr(dataset, "runtime_stats", {})
+        stat_keys = (
+            "total_items",
+            "cont_with_ref",
+            "cont_no_ref",
+            "ref_dropped_budget",
+            "hist_dropped_budget",
+            "single_with_ref",
+            "single_no_ref",
+        )
+        if raw_stats:
+            vec = torch.tensor([int(raw_stats.get(k, 0)) for k in stat_keys], dtype=torch.long, device=device)
+            if world_size > 1:
+                dist.all_reduce(vec, op=dist.ReduceOp.SUM)
+            all_rank_stats = {k: int(v) for k, v in zip(stat_keys, vec.tolist())}
+        else:
+            all_rank_stats = {}
         if not is_main:
             return
         ckpt_path = args.out_dir / f"ckpt_step_{cur_step:06d}.safetensors"
@@ -531,16 +550,17 @@ def main() -> None:
                     "extra_base_layers": args.extra_base_layers,
                     "extra_res_layers": args.extra_res_layers,
                     "continuation_prob": args.continuation_prob,
+                    "max_prev_patches": args.max_prev_patches,
                     "verified_adjacent_only": getattr(dataset, "verified_adjacent_only", True),
                     "adjacent_pairs_by_source": getattr(dataset, "adjacent_counts_by_source", {}),
-                    "dataset_runtime_stats_rank0": dict(getattr(dataset, "runtime_stats", {})),
+                    "dataset_runtime_stats_all_ranks": all_rank_stats,
                     "phoneme_drop_prob": args.phoneme_drop_prob,
                     "elapsed_h": round((time.monotonic() - t_start) / 3600.0, 3),
                 },
                 indent=2,
             )
         )
-        print(f"[ckpt] Saved {ckpt_path} ({ckpt_path.stat().st_size / 1e6:.1f} MB) | rank0_data={getattr(dataset, 'runtime_stats', {})}", flush=True)
+        print(f"[ckpt] Saved {ckpt_path} ({ckpt_path.stat().st_size / 1e6:.1f} MB) | all_ranks_data={all_rank_stats}", flush=True)
         if args.push_to_hub:
             for attempt in range(4):
                 try:

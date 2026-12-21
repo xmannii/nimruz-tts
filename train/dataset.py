@@ -156,9 +156,21 @@ _NAVA_ID_RE = re.compile(r"^nava_yt:([0-9a-f]+)-(\d+)-(\d+)$")
 _YODAS_UTT_RE = re.compile(r":(\d+)$")
 
 
+def _meta_field(row: dict, key: str):
+    """Read metadata from top-level row or nested `row['provenance']`, preserving valid 0.0 values."""
+    val = row.get(key)
+    if val is not None:
+        return val
+    prov = row.get("provenance")
+    if isinstance(prov, dict):
+        return prov.get(key)
+    return None
+
+
 def recording_group_id(row: dict) -> str:
     """Return a canonical recording/document identifier to prevent ref leakage & group segments."""
-    explicit = str(row.get("recording_id") or "").strip()
+    raw_rec = _meta_field(row, "recording_id")
+    explicit = str(raw_rec).strip() if raw_rec is not None else ""
     if explicit:
         return explicit
     cid = str(row.get("id") or "")
@@ -182,20 +194,21 @@ def build_verified_adjacent_prev(
     items: List[dict],
     *,
     max_gap_sec: float = 2.5,
-    max_prev_patches: int = 48,
-    max_pair_patches: int = 150,
+    max_prev_patches: int = 64,
+    max_pair_patches: int = 170,
     nava_sample_rate: float = 16000.0,
 ) -> Tuple[Dict[int, int], Dict[str, int]]:
     """Build deterministic `cur_idx -> prev_idx` map for verified consecutive same-recording clips.
 
-    Strictly verifies segment order and (where available) timestamp gaps:
+    Strictly verifies segment order and (where available) timestamp gaps across both flat manifest
+    rows and nested `row["provenance"]` shard layouts (preserving valid 0.0 timestamps):
     - `mana`: same document (`mana:<doc>-<seg>.wav`) with `seg_cur == seg_prev + 1`.
     - `yodas2_sidon`: same `recording_id`, `utt_cur == utt_prev + 1`, and `-0.2 <= gap <= max_gap_sec`.
     - `nava_yt`: same video hash (`nava_yt:<hash>-<start>-<end>`) with `-0.2 <= gap <= max_gap_sec`.
     Never pairs shuffled sources (`neyshekar`, `cv22_sidon`, `caramel2_replay`).
     """
     mana_docs: Dict[int, List[Tuple[int, int]]] = defaultdict(list)
-    yodas_recs: Dict[str, List[Tuple[float, int, int]]] = defaultdict(list)
+    yodas_recs: Dict[str, List[Tuple[float, float, int, int]]] = defaultdict(list)
     nava_vids: Dict[str, List[Tuple[int, int, int]]] = defaultdict(list)
 
     for idx, row in enumerate(items):
@@ -206,10 +219,13 @@ def build_verified_adjacent_prev(
             if m:
                 mana_docs[int(m.group(1))].append((int(m.group(2)), idx))
         elif src == "yodas2_sidon":
-            rec = str(row.get("recording_id") or "").strip()
+            raw_rec = _meta_field(row, "recording_id")
+            rec = str(raw_rec).strip() if raw_rec is not None else ""
+            start_sec = _meta_field(row, "start_sec")
+            end_sec = _meta_field(row, "end_sec")
             m = _YODAS_UTT_RE.search(cid)
-            if rec and m and row.get("start_sec") is not None and row.get("end_sec") is not None:
-                yodas_recs[rec].append((float(row["start_sec"]), int(m.group(1)), idx))
+            if rec and m and start_sec is not None and end_sec is not None:
+                yodas_recs[rec].append((float(start_sec), float(end_sec), int(m.group(1)), idx))
         elif src == "nava_yt":
             m = _NAVA_ID_RE.match(cid)
             if m:
@@ -236,11 +252,11 @@ def build_verified_adjacent_prev(
                 _try_link(i1, i2)
 
     for entries in yodas_recs.values():
-        entries.sort(key=lambda x: (x[0], x[1]))
-        for (_st1, u1, i1), (st2, u2, i2) in zip(entries, entries[1:]):
+        entries.sort(key=lambda x: (x[0], x[2]))
+        for (_st1, en1, u1, i1), (st2, _en2, u2, i2) in zip(entries, entries[1:]):
             if u2 != u1 + 1:
                 continue
-            gap = st2 - float(items[i1]["end_sec"])
+            gap = st2 - en1
             if -0.2 <= gap <= max_gap_sec:
                 _try_link(i1, i2)
 
@@ -362,7 +378,7 @@ class CaramelLatentDataset(Dataset):
         exclude_sources: Optional[Iterable[str]] = None,
         max_speaker_share: float = 0.0,
         continuation_prob: float = 0.0,
-        max_prev_patches: int = 48,
+        max_prev_patches: int = 64,
         verified_adjacent_only: bool = True,
         max_adjacent_gap_sec: float = 2.5,
         phoneme_drop_prob: float = 0.0,
@@ -477,6 +493,8 @@ class CaramelLatentDataset(Dataset):
             self.ref_audio_prob = self.pause_splice_prob = 0.0
             self.continuation_prob = self.phoneme_drop_prob = 0.0
             self.validation_samples = [self[i] for i in range(len(selected))]
+            for k in self.runtime_stats:
+                self.runtime_stats[k] = 0
             self.ref_audio_prob, self.pause_splice_prob = ref_audio_prob, pause_splice_prob
             self.continuation_prob, self.phoneme_drop_prob = float(continuation_prob), float(phoneme_drop_prob)
             self.items = [r for r in self.items if r["text"].strip() not in held_text]
@@ -492,7 +510,7 @@ class CaramelLatentDataset(Dataset):
             self.items,
             max_gap_sec=self.max_adjacent_gap_sec,
             max_prev_patches=self.max_prev_patches,
-            max_pair_patches=150,
+            max_pair_patches=170,
         )
 
         has_core_sources = PASHMAK_MIX.keys() <= counts.keys()
@@ -651,7 +669,7 @@ class CaramelLatentDataset(Dataset):
             if cand_prev is not None:
                 prev_item = self.items[cand_prev]
                 p_lat = prev_item["latents"]
-                if p_lat.shape[0] + latents.shape[0] <= 150:
+                if p_lat.shape[0] <= self.max_prev_patches and p_lat.shape[0] + latents.shape[0] <= 170:
                     prev_idx = cand_prev
                     prev_patches = p_lat
                     text = self._resolve_pair_text(prev_item, item, sep=" ")

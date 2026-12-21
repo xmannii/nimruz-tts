@@ -441,7 +441,7 @@ def test_source_tagged_english_no_persian_homograph_collision():
 
 
 def test_verified_adjacent_continuation_rules():
-    """Verify strict same-recording adjacency rules across mana, yodas2, nava_yt and exclusion of neyshekar."""
+    """Verify strict same-recording adjacency across flat, nested provenance, 0.0 timestamps & missing metadata."""
     from train.dataset import build_verified_adjacent_prev, recording_group_id
 
     items = [
@@ -449,10 +449,16 @@ def test_verified_adjacent_continuation_rules():
         {"id": "mana:5-1.wav", "source": "mana", "lang": "fa", "n_patches": 20},
         {"id": "mana:5-2.wav", "source": "mana", "lang": "fa", "n_patches": 25},
         {"id": "mana:5-4.wav", "source": "mana", "lang": "fa", "n_patches": 20},
-        # YODAS2 rec X: 0 -> 1 gap 0.5s (valid), 1 -> 2 gap 4.0s (invalid)
+        # YODAS2 flat metadata: 0 -> 1 gap 0.5s (valid, start_sec=0.0 preserved), 1 -> 2 gap 4.0s (invalid)
         {"id": "yodas2_sidon:fa:0:0", "source": "yodas2_sidon", "recording_id": "vidX", "lang": "fa", "start_sec": 0.0, "end_sec": 3.0, "n_patches": 18},
         {"id": "yodas2_sidon:fa:0:1", "source": "yodas2_sidon", "recording_id": "vidX", "lang": "fa", "start_sec": 3.5, "end_sec": 7.0, "n_patches": 22},
         {"id": "yodas2_sidon:fa:0:2", "source": "yodas2_sidon", "recording_id": "vidX", "lang": "fa", "start_sec": 11.0, "end_sec": 14.0, "n_patches": 19},
+        # YODAS2 nested `provenance` shard layout (actual extract_latents.py format!), incl. 0.0 timestamp
+        {"id": "yodas2_sidon:fa:1:0", "source": "yodas2_sidon", "lang": "fa", "n_patches": 19, "provenance": {"recording_id": "vidNested", "start_sec": 0.0, "end_sec": 3.0}},
+        {"id": "yodas2_sidon:fa:1:1", "source": "yodas2_sidon", "lang": "fa", "n_patches": 19, "provenance": {"recording_id": "vidNested", "start_sec": 3.5, "end_sec": 6.5}},
+        # YODAS2 missing metadata (must NOT crash or pair)
+        {"id": "yodas2_sidon:fa:2:0", "source": "yodas2_sidon", "lang": "fa", "n_patches": 15, "provenance": {}},
+        {"id": "yodas2_sidon:fa:2:1", "source": "yodas2_sidon", "lang": "fa", "n_patches": 15},
         # Nava YT vid abcd: gap 1.0s (valid), gap 5.0s (invalid)
         {"id": "nava_yt:abcdef01-16000-48000", "source": "nava_yt", "lang": "fa", "n_patches": 15},
         {"id": "nava_yt:abcdef01-64000-112000", "source": "nava_yt", "lang": "fa", "n_patches": 20},
@@ -461,11 +467,13 @@ def test_verified_adjacent_continuation_rules():
         {"id": "neyshekar:10", "source": "neyshekar", "speaker": "neyshekar:99", "lang": "fa", "n_patches": 20},
         {"id": "neyshekar:11", "source": "neyshekar", "speaker": "neyshekar:99", "lang": "fa", "n_patches": 20},
     ]
-    adj, counts = build_verified_adjacent_prev(items, max_gap_sec=2.5, max_prev_patches=48, max_pair_patches=150)
-    assert adj == {1: 0, 4: 3, 7: 6}
-    assert counts == {"mana": 1, "yodas2_sidon": 1, "nava_yt": 1}
+    adj, counts = build_verified_adjacent_prev(items, max_gap_sec=2.5, max_prev_patches=64, max_pair_patches=170)
+    assert adj == {1: 0, 4: 3, 7: 6, 11: 10}
+    assert counts == {"mana": 1, "yodas2_sidon": 2, "nava_yt": 1}
     assert recording_group_id(items[0]) == "mana:5"
-    assert recording_group_id(items[6]) == "nava_yt:abcdef01"
+    assert recording_group_id(items[6]) == "vidNested"
+    assert recording_group_id(items[8]) == ""
+    assert recording_group_id(items[10]) == "nava_yt:abcdef01"
 
 
 @pytest.mark.skipif(not G2P_V3_DIR.exists(), reason="Nimruz G2P-v3 weights not present locally")
