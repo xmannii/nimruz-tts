@@ -97,6 +97,7 @@ def create_app(
             device=cfg.g2p_device,
             default_text_mode=cfg.text_mode,
             default_phonemize_latin=cfg.phonemize_latin,
+            ezafe_head_path=cfg.ezafe_head_path,
         )
         if voices is not None:
             active_voices = voices

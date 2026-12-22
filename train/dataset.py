@@ -19,7 +19,7 @@ import random
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import torch
 from tokenizers import Tokenizer
@@ -450,6 +450,7 @@ class CaramelLatentDataset(Dataset):
         frozen_val_path: Optional[str | Path] = None,
         phoneme_drop_prob: float = 0.0,
         include_style_vec: bool = False,
+        verified_pairs: Optional[str | Path] = None,
     ):
         if text_mode not in ("persian", "phoneme", "hybrid"):
             raise ValueError(f"Unsupported text_mode={text_mode!r}; expected 'persian', 'phoneme', or 'hybrid'.")
@@ -471,6 +472,8 @@ class CaramelLatentDataset(Dataset):
         self.include_style_vec = bool(include_style_vec)
         self.corpus_prosody_stats: Optional[Dict[str, Tuple[float, float]]] = None
         self.adjacent_prev: Dict[int, int] = {}
+        self.verified_plan = {}
+        self.pair_draws = Counter()
         self.adjacent_counts_by_source: Dict[str, int] = {}
         self.allowlist_stats: Dict[str, Any] = {
             "enabled": bool(allowlist_path is not None),
@@ -682,6 +685,9 @@ class CaramelLatentDataset(Dataset):
             self.full_mix = source_weights is None and counts.keys() == PASHMAK_MIX.keys()
         if require_full_mix and (not has_core_sources or counts["caramel2_replay"] < 800):
             raise ValueError(f"Incomplete or unexpected full training dataset: {dict(counts)}")
+        if verified_pairs and (not self.full_mix or not coverage or skip_rows or not verified_adjacent_only
+                               or text_mode != "phoneme" or not self.validation_samples):
+            raise ValueError("Verified pairs require fresh phoneme coverage, strict adjacency and a held-out split")
         if self.full_mix:
             # Each rank gets the same plan. Only augmentation uses the rank-specific seed.
             size = schedule_size if schedule_size is not None else len(self.items)
@@ -691,6 +697,16 @@ class CaramelLatentDataset(Dataset):
                 )[skip_rows:]
             else:
                 self.index_map = mixed_indices(self.items, size, schedule_seed)[skip_rows:]
+            if verified_pairs is not None:
+                from train.verified_pairs import plan_verified_pairs
+                self.verified_plan, self.pair_summary = plan_verified_pairs(self, verified_pairs, schedule_seed)
+                # Exercise the actual tokenizer, masks and full lengths before the first optimizer step.
+                for pos in self.verified_plan:
+                    sample = self[pos]
+                    if sample["stop_labels"][-1] != 1 or sample["stop_labels"].sum() != 1:
+                        raise ValueError("Invalid verified continuation stop label")
+                self.pair_draws.clear()
+                self.runtime_stats = dict.fromkeys(self.runtime_stats, 0)
             return
 
         # Small pilots and local smoke tests can run on a subset of sources.
@@ -702,6 +718,10 @@ class CaramelLatentDataset(Dataset):
 
     def __len__(self) -> int:
         return len(self.index_map)
+
+    def pair_stats(self):
+        return dict(self.pair_summary, actual_by_speaker=dict(self.pair_draws),
+                    actual_share=sum(self.pair_draws.values()) / max(self.runtime_stats["total_items"], 1))
 
     def _pick_same_speaker_other(self, idx: int, spliced_idx: Optional[int] = None) -> Optional[int]:
         key = speaker_key(self.items[idx])
@@ -830,7 +850,14 @@ class CaramelLatentDataset(Dataset):
         latents = item["latents"]  # (T_p, 4, 64) float16
 
         # Option A: Rolling audio-continuation prefix (prev_text + curr_text, prev_patches with loss_mask=0)
-        if self.continuation_prob > 0.0 and self.rng.random() < self.continuation_prob:
+        triple = self.verified_plan.get(pos)
+        if triple is not None:
+            prev_idx, target, ref_idx, speaker = triple
+            if target != idx:
+                raise RuntimeError("Verified history schedule changed")
+            prev_patches = self.items[prev_idx]["latents"]
+            text = self._resolve_pair_text(self.items[prev_idx], item, sep=" ")
+        elif not self.verified_plan and self.continuation_prob > 0.0 and self.rng.random() < self.continuation_prob:
             cand_prev = self._pick_continuation_prev(idx)
             if cand_prev is not None:
                 prev_item = self.items[cand_prev]
@@ -868,7 +895,9 @@ class CaramelLatentDataset(Dataset):
         # Optional reference speaker audio prefix [103, ref_patches, 104] (loss_mask = 0)
         exclude_other = prev_idx if prev_idx is not None else spliced_idx
         ref_patches = None
-        if self.ref_audio_prob > 0 and self.rng.random() < self.ref_audio_prob:
+        if triple is not None:
+            ref_patches = self.items[ref_idx]["latents"]
+        elif self.ref_audio_prob > 0 and self.rng.random() < self.ref_audio_prob:
             ref_idx = self._pick_same_speaker_other(idx, exclude_other)
             if ref_idx is not None:
                 rp = self.items[ref_idx]["latents"]
@@ -883,6 +912,10 @@ class CaramelLatentDataset(Dataset):
         n_txt = len(text_ids)
         n_ref = (ref_patches.shape[0] + 2) if ref_patches is not None else 0
         total_len = n_ref + n_txt + n_prev + n_tgt
+        if triple is not None:
+            if total_len > self.max_total_len or not n_prev or not n_ref:
+                raise ValueError("Verified pair would drop history or reference")
+            self.pair_draws[speaker] += 1
 
         # If too long, drop ref prefix first; if still too long, fall back to single-utterance target
         if total_len > self.max_total_len and ref_patches is not None:

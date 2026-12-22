@@ -19,6 +19,17 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import torch
 
+from nimruz_tts.ezafe_head import (
+    EzafeClassifier,
+    EzafeSentenceHead,
+    build_structural_features,
+    ezafe_candidates,
+    is_protected_boundary,
+    pool_boundary_features,
+    pool_word_states,
+    simple_ezafe_rule,
+    word_byte_spans,
+)
 from nimruz_tts.fa_pronunciation import contextual, finish_clause, join_verbs, VERBS, VOCALIZED
 from nimruz_tts.model_torch import PAUSE_TOKENS
 from nimruz_tts.textnorm import expand_structured_text, normalize_for_tts
@@ -55,10 +66,13 @@ _PUNCT_TO_ASCII = str.maketrans({
 _PAUSE_ALT = "|".join(re.escape(k) for k in PAUSE_TOKENS)
 # Keep product numbers with the Latin name. Other numbers (including 0.2
 # after a Persian preposition) still go through Persian number expansion.
-_PRODUCT = r"(?i:iphone|ipad|ios|android|python|windows|gpt|caramel|pashmak|rtx)\s+[0-9]+(?:\.[0-9]+)*(?![0-9A-Za-z])"
+_PRODUCT = r"(?i:iphone|ipad|ios|android|python|windows|gpt|caramel|pashmak|rtx|gtx)\s+[0-9]+(?:\.[0-9]+)*(?![0-9A-Za-z])"
 _LATIN_WORD = rf"(?:{_PRODUCT}|[A-Za-z](?:[A-Za-z0-9_+]|'(?=[A-Za-z]))*(?:[.-][A-Za-z0-9_+]+)*)"
+_FA_SUFFIX_TAIL = r"(?:های|هاش|هام|ها|مون|تون|شون|م)"
+_LATIN_FA_SUFFIX = rf"{_LATIN_WORD}\u200c?{_FA_SUFFIX_TAIL}(?![\u0621-\u064a\u067e\u0686\u0698\u06af\u06a9\u06cc\u200c])"
+_LATIN_FA_SUFFIX_RE = re.compile(rf"^({_LATIN_WORD})\u200c?({_FA_SUFFIX_TAIL})$")
 _LATIN_SPAN = rf"{_LATIN_WORD}(?:\s+{_LATIN_WORD})*"
-_PROTECTED = re.compile(rf"({_PAUSE_ALT}|{_LATIN_SPAN})")
+_PROTECTED = re.compile(rf"({_PAUSE_ALT}|{_LATIN_FA_SUFFIX}|{_LATIN_SPAN})")
 
 
 _HTML_TAG_RE = re.compile(r"&lt;/?[A-Za-z]{1,8}(?:\s[^&]*)?&gt;|</?(?:b|i|u|em|strong|font|span|br)(?:\s[^>]*)?>", re.IGNORECASE)
@@ -82,8 +96,9 @@ def normalize_mixed_text(text: str) -> str:
 
 
 _PUNCT_SPAN = r"[,.!?;:،؟؛…\"'()\[\]]+"
-_CHUNK_RE = re.compile(rf"({_PAUSE_ALT}|{_LATIN_SPAN}|{_PUNCT_SPAN})")
+_CHUNK_RE = re.compile(rf"({_PAUSE_ALT}|{_LATIN_FA_SUFFIX}|{_LATIN_SPAN}|{_PUNCT_SPAN})")
 _HAS_PERSIAN_RE = re.compile(r"[\u0600-\u06FF\uFB50-\uFDFF\uFE70-\uFEFF]")
+_GPU_PAIR_RE = re.compile(r"^(rtx|gtx)\s+([1-9][0-9])([0-9]{2})$", re.IGNORECASE)
 
 # Negara's ASCII phoneme alphabet reserves C=چ, S=ش, Z=ژ, A=آ, x=خ.
 # Leaving raw inline English spans verbatim inside Persian phoneme prompts causes
@@ -142,7 +157,7 @@ _LATIN_LEXICON_NEGARA: Dict[str, str] = {
     "site": "sAyt", "dev": "dev", "app": "ap",
     "friday": "frAydey", "monday": "mAndey", "tuesday": "tyuzdey",
     "wednesday": "venzdey", "thursday": "terzdey", "saturday": "saterdey", "sunday": "sAndey",
-    "of": "Af", "to": "tu", "you're": "yur", "me": "mi", "memory": "memori",
+    "of": "Av", "to": "tu", "you're": "yur", "me": "mi", "memory": "memori",
     "apache": "apACi", "out": "Aut", "nextjs": "nekst jey es",
     "typescript": "tAypskript", "javascript": "jAvAskript", "postgres": "postgres",
     "kubernetes": "kubernetiz", "streaming": "estriming", "latency": "leytensi",
@@ -150,6 +165,21 @@ _LATIN_LEXICON_NEGARA: Dict[str, str] = {
     "prompt": "prAmpt", "token": "token", "tokens": "tokenz", "pipeline": "pAyplAyn",
     "backend": "bakend", "frontend": "frAntend", "deploy": "diploy",
     "benchmark": "benCmArk", "finetune": "fAyntiyun", "fine": "fAyn",
+    # General tech/dev loanwords (from Nimruz G2P-v4 authored dev vocabulary)
+    "feature": "fiCer", "budget": "bajet", "server": "server", "file": "fAyl",
+    "model": "model", "design": "dizAyn", "screen": "eskrin", "button": "bAten",
+    "project": "proZe", "voice": "voys", "podcast": "pAdkast", "episode": "epizod",
+    "meeting": "miting", "deadline": "dedlAyn", "feedback": "fidbak", "report": "riport",
+    "dashboard": "daSbord", "chat": "Cat", "bot": "bAt", "plugin": "plAgin",
+    "filter": "filter", "cache": "keS", "log": "lAg", "version": "verZen",
+    "ticket": "tiket", "bug": "bAg", "test": "test", "task": "task",
+    "branch": "branC", "commit": "komit", "build": "bild", "link": "link",
+    "email": "imeyl", "pdf": "pi di ef", "png": "pi en ji", "usb": "yu es bi",
+    "gps": "ji pi es", "batch": "batC", "size": "sAyz", "tuning": "tiuning",
+    "learning": "lerning", "rate": "reyt", "frame": "freym", "real": "ril",
+    "time": "tAym", "machine": "maSin", "deep": "dip", "user": "yuzer",
+    "experience": "ekspiriyens", "open": "open", "source": "sors", "next": "nekst",
+    "text": "tekst", "speech": "espiC", "hugging": "hAging", "face": "feys",
 }
 
 _ARPA_TO_NEGARA: Dict[str, str] = {
@@ -187,14 +217,23 @@ def _arpabet_to_negara(phones: Sequence[str]) -> str:
         stress = raw[-1] if raw and raw[-1].isdigit() else ""
         base = raw[:-1] if stress else raw
         nxt_base = phones[i + 1].rstrip("012") if i + 1 < n else ""
-        if base == "AH" and stress == "0":
-            # Unstressed schwa before N/L/S/T inside words sounds like 'e' (example -> egzampel, latency -> leytensi)
-            out.append("e" if (i > 0 and nxt_base in {"N", "L", "S", "T", "D"}) else "a")
+        if i == 0 and base == "S" and nxt_base in {"P", "T", "K", "L", "M", "N", "W"}:
+            # Iranian Persian prothetic 'e' before initial s+consonant clusters (script, stack, slide, smart, switch)
+            out.append("es")
+        elif base == "AH" and stress == "0":
+            if i == n - 1:
+                # Word-final unstressed -a in Iranian loanwords (schema -> eskimA, data -> deytA, beta -> betA)
+                out.append("A")
+            elif i > 0 and nxt_base in {"N", "L", "S", "T", "D"}:
+                # Unstressed schwa before N/L/S/T/D inside words sounds like 'e'
+                out.append("e")
+            else:
+                out.append("a")
         elif base == "IH" and stress == "0" and i == 0 and nxt_base in {"K", "G", "N", "M", "S"}:
             # Word-initial unstressed 'ex-/en-/em-' -> 'e' (experience -> ekspiriyens, example -> egzampel)
             out.append("e")
-        elif base == "IH" and stress == "0" and i == n - 2 and nxt_base in {"T", "D", "N", "S", "Z"}:
-            # Final unstressed -et/-ed/-en (budget -> bajet)
+        elif base == "IH" and stress == "0" and i == n - 2 and nxt_base in {"T", "D", "N", "S", "Z", "JH", "L"}:
+            # Final unstressed -et/-ed/-en/-age (budget -> bajet, package -> pakej, image -> imej)
             out.append("e")
         else:
             mapped = _ARPA_TO_NEGARA.get(base, "")
@@ -220,6 +259,16 @@ def _cmudict_word_to_negara(word: str) -> Optional[str]:
         base_ph = _arpabet_to_negara(cmu[low[:-1]][0])
         suffix = "s" if base_ph.endswith(("p", "t", "k", "f")) else "z"
         return base_ph + suffix
+    # General 2-part English compound splitter (e.g. webhook, workflow, codebase, timeout, rollback)
+    if low.isalpha() and len(low) >= 6:
+        for cut in range(3, len(low) - 2):
+            left, right = low[:cut], low[cut:]
+            l_ph = _LATIN_LEXICON_NEGARA.get(left) or (_arpabet_to_negara(cmu[left][0]) if left in cmu else None)
+            if not l_ph:
+                continue
+            r_ph = _LATIN_LEXICON_NEGARA.get(right) or (_arpabet_to_negara(cmu[right][0]) if right in cmu else None)
+            if r_ph:
+                return l_ph + r_ph
     return None
 
 _DIGRAPH_RULES: Tuple[Tuple[str, str], ...] = (
@@ -292,11 +341,11 @@ def _latin_atom_to_negara(atom: str) -> str:
     # Pure integer or decimal (e.g. "2", "15", "3.11", "4090")
     if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", atom):
         return _number_token_to_negara(atom)
-    # Version token like v1.5 or v2
+    # Version token like v1.5 or v3.2.1 -> "vi yek noqte panj"
     m_ver = re.fullmatch(r"[vV]([0-9]+(?:\.[0-9]+)*)", atom)
     if m_ver:
         parts = [_number_token_to_negara(p) for p in m_ver.group(1).split(".")]
-        return "vi " + " momayyez ".join(parts)
+        return "vi " + " noqte ".join(parts)
     # Mixed alpha + trailing digits like "GPT4", "L4", "A100"
     m_alnum = re.fullmatch(r"([A-Za-z]+)([0-9]+(?:\.[0-9]+)?)", atom)
     if m_alnum:
@@ -314,10 +363,49 @@ def _latin_atom_to_negara(atom: str) -> str:
     return _fallback_latin_word_to_negara(atom)
 
 
+def split_latin_fa_suffix(token: str) -> Optional[Tuple[str, str]]:
+    """Split a mixed-script token like 'Featureهای' or 'Budgetمون' into (stem, persian_suffix)."""
+    m = _LATIN_FA_SUFFIX_RE.fullmatch(token)
+    if not m:
+        return None
+    return m.group(1), m.group(2)
+
+
+def attach_fa_suffix_to_negara(base_phones: str, suffix: str) -> str:
+    """Glue a Persian inflectional/possessive suffix onto Negara phonemes of a Latin stem."""
+    if not base_phones:
+        return suffix
+    vowel_end = base_phones[-1] in "iAuo"
+    vowel_or_e = base_phones[-1] in "iAuoe"
+    mapping = {
+        "ها": "hA",
+        "های": "hAye",
+        "هاش": "hAS",
+        "هام": "hAm",
+        "مون": "mun" if vowel_or_e else "emun",
+        "تون": "tun" if vowel_or_e else "etun",
+        "شون": "Sun" if vowel_or_e else "eSun",
+        "م": "m" if vowel_end else "am",
+    }
+    return base_phones + mapping[suffix]
+
+
 def latin_to_negara_phonemes(span: str) -> str:
-    """Convert an inline Latin/English span into collision-free Negara Persian phonemes."""
+    """Convert an inline Latin/English span (or Latin+Persian-suffix token) into Negara phonemes."""
+    stripped = span.strip()
+    m_suf = split_latin_fa_suffix(stripped)
+    if m_suf is not None:
+        stem, suffix = m_suf
+        return attach_fa_suffix_to_negara(latin_to_negara_phonemes(stem), suffix)
+    m_gpu = _GPU_PAIR_RE.fullmatch(stripped)
+    if m_gpu is not None:
+        brand, hi, lo = m_gpu.group(1), m_gpu.group(2), m_gpu.group(3)
+        brand_ph = _latin_atom_to_negara(brand)
+        if lo == "00":
+            return f"{brand_ph} {_number_token_to_negara(hi + lo)}"
+        return f"{brand_ph} {_number_token_to_negara(hi)} {_number_token_to_negara(lo)}"
     out: List[str] = []
-    for word in span.split():
+    for word in stripped.split():
         for atom in re.split(r"[-_+]+", word):
             if not atom:
                 continue
@@ -357,6 +445,8 @@ def split_preserving_segments(text: str) -> List[Tuple[str, str]]:
             segments.append(("pause", stripped))
         elif re.fullmatch(_PUNCT_SPAN, stripped):
             segments.append(("punct", stripped.translate(_PUNCT_TO_ASCII)))
+        elif _LATIN_FA_SUFFIX_RE.fullmatch(stripped):
+            segments.append(("latin_fa", stripped))
         elif not _HAS_PERSIAN_RE.search(stripped):
             segments.append(("latin", stripped))
         else:
@@ -374,6 +464,7 @@ _PRE_LATIN_BOUNDARY_FIXES: Dict[str, Tuple[Tuple[str, ...], str]] = {
     "سرعت": (("sorat",), "sorate"),
     "حجم": (("hajm",), "hajme"),
     "کد": (("kod",), "kode"),
+    "کارت": (("kArt",), "kArte"),
     "مجوز": (("mojavvez",), "mojavveze"),
     "عبارت": (("ebArat",), "ebArate"),
     "بالای": (("bAlAy",), "bAlAye"),
@@ -478,6 +569,11 @@ class NegaraG2P:
         device: str = "cpu",
         num_beams: int = 1,
         custom_overrides: Optional[Dict[str, str]] = None,
+        ezafe_head_path: Optional[str | Path] = None,
+        ezafe_mode: str = "off",
+        ezafe_threshold: Optional[float] = None,
+        ezafe_add_threshold: Optional[float] = None,
+        ezafe_remove_threshold: Optional[float] = None,
     ) -> None:
         from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
@@ -487,6 +583,28 @@ class NegaraG2P:
         self.custom_overrides: Dict[str, str] = dict(NIMRUZ_DEFAULT_OVERRIDES)
         if custom_overrides:
             self.custom_overrides.update(custom_overrides)
+        self.ezafe_head: Optional[EzafeClassifier | EzafeSentenceHead] = None
+        self.ezafe_meta: Dict[str, object] = {}
+        if ezafe_head_path is not None:
+            self.ezafe_head, self.ezafe_meta = EzafeClassifier.load(Path(ezafe_head_path), device=self.device)
+            self.ezafe_mode = "head" if ezafe_mode == "off" else ezafe_mode
+        else:
+            self.ezafe_mode = ezafe_mode
+        default_thr = float(self.ezafe_meta.get("recommended_threshold", 0.65))
+        base_thr = float(ezafe_threshold) if ezafe_threshold is not None else default_thr
+        self.ezafe_threshold = base_thr
+        if ezafe_add_threshold is not None:
+            self.ezafe_add_threshold = float(ezafe_add_threshold)
+        elif ezafe_threshold is None and "add_threshold" in self.ezafe_meta:
+            self.ezafe_add_threshold = float(self.ezafe_meta["add_threshold"])
+        else:
+            self.ezafe_add_threshold = base_thr
+        if ezafe_remove_threshold is not None:
+            self.ezafe_remove_threshold = float(ezafe_remove_threshold)
+        elif ezafe_threshold is None and "remove_threshold" in self.ezafe_meta:
+            self.ezafe_remove_threshold = float(self.ezafe_meta["remove_threshold"])
+        else:
+            self.ezafe_remove_threshold = base_thr
 
         self.tokenizer = AutoTokenizer.from_pretrained(self.checkpoint_dir, local_files_only=True)
         self.model = AutoModelForSeq2SeqLM.from_pretrained(
@@ -534,18 +652,107 @@ class NegaraG2P:
                 repaired.append(contextual(surfaces, i, value))
         return " ".join(repaired)
 
+    def _apply_ezafe(
+        self,
+        persian_chunk: str,
+        repaired_phones: str,
+        encoder_hidden: Optional[torch.Tensor] = None,
+    ) -> str:
+        mode = getattr(self, "ezafe_mode", "off")
+        if mode == "off":
+            return repaired_phones
+        phone_words = repaired_phones.split()
+        spans = word_byte_spans(persian_chunk)
+        if len(phone_words) != len(spans) or len(spans) < 2:
+            return repaired_phones
+        words = [w for w, _, _ in spans]
+        cand_indices: List[int] = []
+        cand_pairs: List[Tuple[str, str, bool]] = []
+        for i in range(len(words) - 1):
+            if is_protected_boundary(persian_chunk, spans, i):
+                continue
+            cand = ezafe_candidates(words[i], phone_words[i])
+            if cand is not None:
+                cand_indices.append(i)
+                cand_pairs.append(cand)
+        if not cand_indices:
+            return repaired_phones
+
+        if mode == "simple_rule":
+            for idx, (no_ez, with_ez, _) in zip(cand_indices, cand_pairs):
+                pred = simple_ezafe_rule(words, idx)
+                if pred is True:
+                    phone_words[idx] = with_ez
+                elif pred is False:
+                    phone_words[idx] = no_ez
+            return " ".join(phone_words)
+
+        head = getattr(self, "ezafe_head", None)
+        if mode == "head" and head is not None and encoder_hidden is not None:
+            if isinstance(head, EzafeSentenceHead):
+                w_states = pool_word_states(encoder_hidden, spans).unsqueeze(0)
+                s_feats = build_structural_features(
+                    persian_chunk,
+                    spans,
+                    v3_phones=phone_words,
+                    device=encoder_hidden.device,
+                    dtype=encoder_hidden.dtype,
+                ).unsqueeze(0)
+                all_probs = torch.softmax(head(w_states, s_feats)[0], dim=-1)[:, 1].tolist()
+                probs = [all_probs[idx] for idx in cand_indices]
+            else:
+                feats = pool_boundary_features(
+                    encoder_hidden, spans, cand_indices, window_size=head.window_size
+                )
+                probs = torch.softmax(head(feats), dim=-1)[:, 1].tolist()
+            add_thr = float(getattr(self, "ezafe_add_threshold", getattr(self, "ezafe_threshold", 0.65)))
+            rem_thr = float(getattr(self, "ezafe_remove_threshold", getattr(self, "ezafe_threshold", 0.65)))
+            lo_thr = 1.0 - rem_thr
+            for idx, (no_ez, with_ez, v3_has_ez), p in zip(cand_indices, cand_pairs, probs):
+                if not v3_has_ez and p >= add_thr:
+                    phone_words[idx] = with_ez
+                elif v3_has_ez and p <= lo_thr:
+                    phone_words[idx] = no_ez
+            return " ".join(phone_words)
+
+        return repaired_phones
+
     @torch.inference_mode()
     def _decode(self, spans, batch_size, beams):
         ordered = sorted(dict.fromkeys(spans), key=lambda s: len(s.encode()))
+        use_head = getattr(self, "ezafe_mode", "off") == "head" and getattr(self, "ezafe_head", None) is not None
+        use_rule = getattr(self, "ezafe_mode", "off") == "simple_rule"
         for start in range(0, len(ordered), batch_size):
             texts = ordered[start:start + batch_size]
             encoded = self.tokenizer(texts, return_tensors="pt", padding=True,
                                      add_special_tokens=False).to(self.device)
             limit = min(512, max(32, int(encoded.input_ids.shape[1] * 1.4) + 16))
             kwargs = {"early_stopping": True} if beams > 1 else {}
-            ids = self.model.generate(**encoded, max_new_tokens=limit, num_beams=beams, **kwargs)
-            for text, raw in zip(texts, self.tokenizer.batch_decode(ids, skip_special_tokens=True)):
-                yield text, self._apply_overlay(text, raw.strip())
+            enc_hidden = None
+            if use_head:
+                # Single encoder pass shared between ByT5 decoding and the 32.8k-param Ezafe head
+                encoder_outputs = self.model.get_encoder()(
+                    input_ids=encoded["input_ids"],
+                    attention_mask=encoded["attention_mask"],
+                    return_dict=True,
+                )
+                enc_hidden = encoder_outputs.last_hidden_state
+                ids = self.model.generate(
+                    encoder_outputs=encoder_outputs,
+                    attention_mask=encoded["attention_mask"],
+                    max_new_tokens=limit,
+                    num_beams=beams,
+                    **kwargs,
+                )
+            else:
+                ids = self.model.generate(**encoded, max_new_tokens=limit, num_beams=beams, **kwargs)
+            decoded = self.tokenizer.batch_decode(ids, skip_special_tokens=True)
+            for row_i, (text, raw) in enumerate(zip(texts, decoded)):
+                repaired = self._apply_overlay(text, raw.strip())
+                if use_head or use_rule:
+                    h = enc_hidden[row_i] if enc_hidden is not None else None
+                    repaired = self._apply_ezafe(text, repaired, encoder_hidden=h)
+                yield text, repaired
 
     def phonemize_persian_spans(self, spans: Sequence[str], batch_size: int = 64) -> List[str]:
         """Retry suspect alignments, then split only unresolved clauses at word boundaries."""
@@ -619,10 +826,20 @@ class NegaraG2P:
             is_persian_row.append(row_has_fa)
             norm = normalize_mixed_text(raw) if normalize else raw
             segs = split_preserving_segments(norm)
-            all_segments.append(segs)
+            expanded_segs: List[Tuple[str, str]] = []
             for kind, val in segs:
-                if kind == "persian":
-                    persian_spans.append(val)
+                if kind == "latin_fa" and not (row_has_fa and phonemize_latin):
+                    # Preserve legacy split behavior for tag_latin=True and raw sidecars
+                    pair = split_latin_fa_suffix(val)
+                    assert pair is not None
+                    expanded_segs.append(("latin", pair[0]))
+                    expanded_segs.append(("persian", pair[1]))
+                    persian_spans.append(pair[1])
+                else:
+                    expanded_segs.append((kind, val))
+                    if kind == "persian":
+                        persian_spans.append(val)
+            all_segments.append(expanded_segs)
 
         phonemized = self.phonemize_persian_spans(persian_spans, batch_size=batch_size)
         it = iter(phonemized)
@@ -633,9 +850,11 @@ class NegaraG2P:
             for idx, (kind, val) in enumerate(segs):
                 if kind == "persian":
                     ph = next(it)
-                    if idx + 1 < len(segs) and segs[idx + 1][0] == "latin":
+                    if idx + 1 < len(segs) and segs[idx + 1][0] in {"latin", "latin_fa"}:
                         ph = _repair_pre_latin_boundary(val, ph)
                     rebuilt.append(("persian", ph))
+                elif kind == "latin_fa" and row_has_fa and phonemize_latin:
+                    rebuilt.append(("latin", latin_to_negara_phonemes(val)))
                 elif kind == "latin" and row_has_fa:
                     if phonemize_latin:
                         rebuilt.append(("latin", latin_to_negara_phonemes(val)))

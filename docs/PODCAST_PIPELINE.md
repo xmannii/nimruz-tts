@@ -47,13 +47,15 @@ raw MP3/M4A/WAV (>=44.1kHz, >=128kbps)
   │        • True spectral bandwidth >= 12 kHz (rejects fake upsampled 16 kHz audio)
   │        • Flat-top hard clipping check (ignores harmless MP3 MDCT float overs,
   │          which are safely attenuated to -1 dBFS on 24-bit FLAC export)
-  │        • SNR proxy >= 20 dB, CPS 5.5–24.0, Persian share >= 50% (allows FA–EN
-  │          code-switching!), zero frozen validation text leaks
+  │        • SNR proxy >= 20 dB, pitch-unbiased periodicity >= 0.78, HNR >= 0.55
+  │          (safe for deep male voices, blocks echo/reverb/hiss), CPS 5.5–24.0,
+  │          Persian share >= 50% (allows FA–EN code-switching!), zero frozen val leaks
   │
-  └─► 7. Pack + Cross-Episode Linking + Universal Catalog & HTML Dashboard
-           • Links same host across multiple episodes via centroids.npz (cosine >= 0.82)
-           • Auto-infers M/F gender from speaker median F0 (<165 Hz = M, >=165 Hz = F)
-             unless manually overridden in sources.csv
+  └─► 7. Pack + Cross-Batch Speaker Registry + Universal Catalog & HTML Dashboard
+           • Links same host across episodes AND across batches via persistent
+             speaker_registry.npz (cosine >= 0.82) so unnamed speakers never collide
+           • Supports single (`pegah`) or multi-speaker (`ali;sara`) manual names/genders
+             in sources.csv; auto-infers M/F from median F0 (<165 Hz = M, >=165 Hz = F)
            • Recomputes verified same-speaker consecutive pairs (is_consecutive=True)
            • Generates stratified blind listening/ pack (30 review + 10 hold)
            • Auto-updates universal catalog.json + standalone dashboard.html
@@ -114,6 +116,7 @@ HF_HUB_OFFLINE=1 .venv/bin/python -m data.podcast_ingest pack \
 outputs/podcast_ingest/
   catalog.json            # Universal ledger across ALL batches (hours, speakers, M/F, Tier-1 progress, HF status)
   dashboard.html          # Standalone offline HTML dashboard with progress bars, tables & <audio> players
+  speaker_registry.npz    # Persistent cross-batch WavLM-SV speaker centroids (prevents cross-batch ID collisions)
   batch01/
     config.json           # Exact model revisions & QA thresholds used
     manifest.jsonl        # Full per-clip metadata (Spec §7 schema, approved=false)
@@ -132,7 +135,8 @@ outputs/podcast_ingest/
 ```
 
 ## Key Files & Tests
+- **RTX 3050 PC Setup & Agent Runbook (Windows / Linux CUDA):** [docs/PC_RTX3050_DATA_AGENT.md](PC_RTX3050_DATA_AGENT.md) · [scripts/pc_data_requirements.txt](../scripts/pc_data_requirements.txt)
 - Pipeline: [data/podcast_ingest.py](../data/podcast_ingest.py)
 - Universal catalog & HTML dashboard: [data/podcast_catalog.py](../data/podcast_catalog.py)
-- Unit tests (`9/9` passing): [tests/test_podcast_ingest.py](../tests/test_podcast_ingest.py)
+- Unit tests (`12/12` passing): [tests/test_podcast_ingest.py](../tests/test_podcast_ingest.py)
 - Data specification: [docs/DATA_COLLECTION_SPEC.md](DATA_COLLECTION_SPEC.md)

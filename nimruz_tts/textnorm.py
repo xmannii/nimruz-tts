@@ -233,6 +233,12 @@ _NUM_UNIT_RE = re.compile(
     rf"(?<![A-Za-z0-9])(\d+(?:[{_THOUSANDS_SEPS}{_DECIMAL_SEPS}]\d+)*)\s*({_UNIT_ALT})(?![A-Za-z0-9/])",
     re.IGNORECASE,
 )
+_TEMP_C_RE = re.compile(
+    r"(?<![A-Za-z0-9])(-?\d+(?:[.,٫]\d+)?)\s*°\s*[Cc](?![A-Za-z0-9])"
+)
+_IPV4_RE = re.compile(
+    r"(?<![0-9A-Za-z.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![0-9A-Za-z.])"
+)
 _MATH_VAR_FA = {
     "a": "ای", "b": "بی", "c": "سی", "d": "دی", "f": "اف", "g": "جی",
     "h": "اچ", "i": "آی", "j": "جی", "k": "کی", "m": "ام", "n": "ان",
@@ -260,12 +266,25 @@ def _sub_email(m: re.Match) -> str:
     return f"{local} اَت {domain}"
 
 
+def _sub_ipv4(m: re.Match) -> str:
+    vals = [int(g) for g in m.groups()]
+    if any(v > 255 for v in vals):
+        return m.group(0)
+    return " نقطه ".join(int_to_fa_words(v) for v in vals)
+
+
 def _format_currency(sym: str, int_part: str, frac_part: str | None, period: str | None) -> str:
     major, minor = _CURRENCY_INFO[sym]
     clean_int = re.sub(rf"[{_THOUSANDS_SEPS}]", "", int_part)
-    parts = [f"{_read_digits(clean_int)} {major}"]
+    int_val = int(clean_int)
+    cents_val = 0
     if frac_part is not None:
         cents_val = int(frac_part.ljust(2, "0") if len(frac_part) == 1 else frac_part)
+    parts: list[str] = []
+    if int_val == 0 and cents_val > 0:
+        parts.append(f"{int_to_fa_words(cents_val)} {minor}")
+    else:
+        parts.append(f"{_read_digits(clean_int)} {major}")
         if cents_val > 0:
             parts.append(f"و {int_to_fa_words(cents_val)} {minor}")
     if period:
@@ -289,11 +308,13 @@ def _sub_math_expr(m: re.Match) -> str:
 
 
 def expand_structured_text(text: str) -> str:
-    """Expand emails, symbol currencies ($19.99/month), number+units (500 Mbps, 2.5 GB), and math (x + y = 10)."""
+    """Expand emails, symbol currencies ($19.99/month), temperatures (°C), IPv4, number+units (500 Mbps, 2.5 GB), and math."""
     if not text:
         return ""
     text = text.translate(_ASCII_DIGIT_TABLE)
     text = _EMAIL_RE.sub(_sub_email, text)
+    text = _IPV4_RE.sub(_sub_ipv4, text)
+    text = _TEMP_C_RE.sub(lambda m: f"{_spell_num_token(m.group(1))} درجه سانتی‌گراد", text)
     text = _CURRENCY_PREFIX_RE.sub(
         lambda m: _format_currency(m.group(1), m.group(2), m.group(3), m.group(4)), text
     )
@@ -326,6 +347,8 @@ def _sub_time(m: re.Match) -> str:
     if not (0 <= hh <= 23 and 0 <= mm <= 59 and (ss is None or 0 <= ss <= 59)):
         return m.group(0)
     parts = [int_to_fa_words(hh)]
+    if mm == 15 and ss is None:
+        return f"{int_to_fa_words(hh)} و ربع"
     if mm == 30 and ss is None:
         return f"{int_to_fa_words(hh)} و نیم"
     if mm > 0:

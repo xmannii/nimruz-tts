@@ -262,9 +262,9 @@ def test_latin_to_negara_phonemes_prevents_symbol_collision():
     assert latin_to_negara_phonemes("Caramel-2") == "kArAmel do"
     assert latin_to_negara_phonemes("MLX") == "em el iks"
     assert latin_to_negara_phonemes("Pashmak-1") == "paSmak yek"
-    assert latin_to_negara_phonemes("RTX 4090") == "Ar ti iks CahAr hezAr o navad"
+    assert latin_to_negara_phonemes("RTX 4090") == "Ar ti iks Cehel navad"
     assert latin_to_negara_phonemes("Python 3.11") == "pAyton se momayyez yAzdah"
-    assert latin_to_negara_phonemes("v1.5") == "vi yek momayyez panj"
+    assert latin_to_negara_phonemes("v1.5") == "vi yek noqte panj"
     assert latin_to_negara_phonemes("GPT-4") == "ji pi ti CahAr"
     # Fallback words never leak colliding Negara C (=چ) or raw x (=خ)
     fb = latin_to_negara_phonemes("CloudBox")

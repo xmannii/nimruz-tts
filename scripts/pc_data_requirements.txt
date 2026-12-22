@@ -1,0 +1,13 @@
+# Minimal dependency pins for PC (Windows / Linux CUDA RTX 3050) data-prep workstation.
+# Install CUDA PyTorch FIRST, then `pip install -r scripts/pc_data_requirements.txt`.
+# Do NOT run `uv sync` or `pip install -e .` on Windows/Linux because pyproject.toml pins macOS-only `mlx`.
+tokenizers==0.22.2
+transformers==4.57.6
+numpy==2.2.6
+scipy>=1.16.0
+soundfile==0.13.1
+huggingface-hub==0.36.2
+safetensors>=0.4.5
+einops>=0.8.0
+cmudict>=1.0.32
+pytest>=8.0.0

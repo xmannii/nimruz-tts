@@ -182,3 +182,81 @@ def test_universal_catalog_and_dashboard_html(tmp_path):
     assert "pod:spk_m01" in html_out
     assert "xmanii/pashmak-podcast-studio" in html_out
 
+
+def test_cross_batch_speaker_registry_prevents_id_collisions_and_links_hosts(tmp_path):
+    reg_path = tmp_path / "speaker_registry.npz"
+    v_host_a = np.zeros(512, np.float32); v_host_a[0] = 1.0
+    v_host_b = np.zeros(512, np.float32); v_host_b[1] = 1.0
+
+    # Batch 1: female Host A -> pod:spk_f01
+    b1 = tmp_path / "batch01"
+    d1 = b1 / "recordings" / slug("pod:ep1")
+    d1.mkdir(parents=True)
+    np.savez(d1 / "centroids.npz", cluster_ids=np.array([0]), centroids=v_host_a[None], counts=np.array([20]))
+    by_rec1 = {"pod:ep1": [{"cluster": 0, "duration_sec": 6.0, "status": "review", "f0_hz": 210.0}]}
+    k1, g1, _ = link_speakers_across_recordings(b1, by_rec1, {}, registry_path=reg_path)
+    assert k1[("pod:ep1", 0)] == "pod:spk_f01"
+    assert g1["pod:spk_f01"][0] == "F"
+
+    # Re-packing Batch 1 must be idempotent (keeps pod:spk_f01, does not bump to f02)
+    k1_rep, _, _ = link_speakers_across_recordings(b1, by_rec1, {}, registry_path=reg_path)
+    assert k1_rep[("pod:ep1", 0)] == "pod:spk_f01"
+
+    # Batch 2: DIFFERENT female Host B + returning Host A
+    b2 = tmp_path / "batch02"
+    d2 = b2 / "recordings" / slug("pod:ep2")
+    d2.mkdir(parents=True)
+    v_host_a_ep2 = v_host_a * 0.99 + 0.01
+    v_host_a_ep2 /= np.linalg.norm(v_host_a_ep2)
+    np.savez(
+        d2 / "centroids.npz",
+        cluster_ids=np.array([0, 1]),
+        centroids=np.stack([v_host_b, v_host_a_ep2]),
+        counts=np.array([30, 10]),
+    )
+    by_rec2 = {
+        "pod:ep2": [
+            {"cluster": 0, "duration_sec": 8.0, "status": "review", "f0_hz": 205.0},
+            {"cluster": 1, "duration_sec": 4.0, "status": "review", "f0_hz": 212.0},
+        ]
+    }
+    k2, _, _ = link_speakers_across_recordings(b2, by_rec2, {}, registry_path=reg_path)
+    assert k2[("pod:ep2", 1)] == "pod:spk_f01"  # returning Host A linked across batches
+    assert k2[("pod:ep2", 0)] == "pod:spk_f02"  # distinct Host B gets fresh monotonic ID (NO collision!)
+
+
+def test_manual_multi_speaker_names_and_genders(tmp_path):
+    v0 = np.zeros(512, np.float32); v0[0] = 1.0
+    v1 = np.zeros(512, np.float32); v1[1] = 1.0
+    d = tmp_path / "recordings" / slug("pod:duo")
+    d.mkdir(parents=True)
+    np.savez(d / "centroids.npz", cluster_ids=np.array([0, 1]), centroids=np.stack([v0, v1]), counts=np.array([15, 10]))
+    by_rec = {
+        "pod:duo": [
+            {"cluster": 0, "duration_sec": 7.0, "status": "review", "f0_hz": 120.0},
+            {"cluster": 1, "duration_sec": 5.0, "status": "review", "f0_hz": 210.0},
+        ]
+    }
+    srcs = {"pod:duo": {"speakers": "ali;sara", "gender": "M;F"}}
+    k, g, _ = link_speakers_across_recordings(tmp_path, by_rec, srcs)
+    assert k[("pod:duo", 0)] == "pod:ali"
+    assert k[("pod:duo", 1)] == "pod:sara"
+    assert g["pod:ali"] == ("M", "manual")
+    assert g["pod:sara"] == ("F", "manual")
+
+
+def test_qa_gates_periodicity_and_hnr_without_penalizing_clean_male():
+    clean_male = {
+        "bandwidth_khz": 15.0, "clip_share": 0.0, "snr_proxy_db": 23.0,
+        "periodicity": 0.85, "hnr": 0.60, "music_max": 0.01, "purity": 0.90,
+        "spk_sim": 0.88, "asr_logprob": -0.15, "text": "سلام امروز درباره هوش مصنوعی صحبت می‌کنیم",
+        "cps": 12.0, "repetition": 0.0, "lead_breath_ms": 0.0, "persian_ratio": 1.0,
+    }
+    assert qa_reasons(clean_male, Cfg()) == []
+
+    echoey = {**clean_male, "periodicity": 0.62, "hnr": 0.44}
+    reasons = qa_reasons(echoey, Cfg())
+    assert "periodicity" in reasons
+    assert "hnr" in reasons
+
+

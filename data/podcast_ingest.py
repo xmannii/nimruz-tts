@@ -76,9 +76,11 @@ class Cfg:
     min_bandwidth_khz: float = 12.0
     max_clip_share: float = 1e-4
     min_snr_db: float = 20.0
+    min_periodicity: float = 0.78     # pitch-unbiased studio clarity (matches NB08/NB10; safe for deep M)
+    min_hnr: float = 0.55             # safety floor for severe breathiness/reverb (safe for deep M >= 0.58)
     min_purity: float = 0.80          # WavLM-SV cosine, clip half vs half
     min_spk_sim: float = 0.80         # WavLM-SV cosine to assigned speaker centroid
-    cross_rec_spk_thr: float = 0.82   # WavLM-SV cosine to link same speaker across episodes
+    cross_rec_spk_thr: float = 0.82   # WavLM-SV cosine to link same speaker across episodes & batches
     min_asr_logprob: float = -0.45
     cps_range: tuple[float, float] = (5.5, 24.0)
 
@@ -151,6 +153,27 @@ MUSIC_LABELS = ("Music", "Musical instrument", "Singing", "Song", "Background mu
 SPEECH_LABELS = ("Speech", "Narration, monologue", "Male speech, man speaking", "Female speech, woman speaking",
                  "Conversation")
 OTHER_LABELS = ("Laughter", "Applause", "Sound effect", "Whoosh, swoosh, swish", "Telephone", "Silence")
+
+
+def _move_model(obj: Any, device: str) -> None:
+    if obj is None or not hasattr(obj, "model"):
+        return
+    obj.model.to(device)
+    obj.device = device
+    if device == "cpu":
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+def _is_low_vram_cuda(device: str) -> bool:
+    if not str(device).startswith("cuda"):
+        return False
+    import torch
+    if not torch.cuda.is_available():
+        return False
+    total_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+    return total_gb <= 8.5
 
 
 class MusicTagger:
@@ -563,6 +586,10 @@ def qa_reasons(r: dict[str, Any], cfg: Cfg) -> list[str]:
         reasons.append("clipping")
     if r["snr_proxy_db"] < cfg.min_snr_db:
         reasons.append("snr")
+    if r.get("periodicity") is not None and float(r["periodicity"]) < cfg.min_periodicity:
+        reasons.append("periodicity")
+    if r.get("hnr") is not None and float(r["hnr"]) < cfg.min_hnr:
+        reasons.append("hnr")
     if r["music_max"] >= cfg.music_thr:
         reasons.append("music")
     if r.get("purity") is not None and r["purity"] < cfg.min_purity:
@@ -600,7 +627,7 @@ def cmd_init(args: argparse.Namespace) -> None:
     existing = {r["file"]: r for r in load_sources(input_dir)}
     rows = []
     for path in sorted(p for p in input_dir.rglob("*") if p.suffix.lower() in AUDIO_EXTS):
-        rel = str(path.relative_to(input_dir))
+        rel = path.relative_to(input_dir).as_posix()
         row = {c: "" for c in SOURCE_COLUMNS}
         row.update(existing.get(rel, {}))
         row["file"] = rel
@@ -649,8 +676,14 @@ def process_recording(src: dict[str, str], input_dir: Path, out: Path, cfg: Cfg,
 
     tl_path = rdir / "timeline.jsonl"
     tl = read_jsonl(tl_path)
+    low_vram = bool(models.get("low_vram"))
+    dev = str(models.get("device") or "cpu")
     if not tl:
+        if low_vram:
+            _move_model(models["ast"], dev)
         tl = models["ast"].timeline(y16, win_s=cfg.win_s)
+        if low_vram:
+            _move_model(models["ast"], "cpu")
         write_jsonl(tl_path, tl)
     if models.get("timeline_only"):
         return {"recording_id": rid, "timeline_only": True}
@@ -674,14 +707,19 @@ def process_recording(src: dict[str, str], input_dir: Path, out: Path, cfg: Cfg,
 
     waves16 = [y16[int(c["start_sec"] * AN_SR): int(c["end_sec"] * AN_SR)] for c in clips]
     # speakers: whole clip + halves for purity
-    emb = models["sv"].embed(waves16)
+    sv_batch = 8 if low_vram else 16
+    if low_vram:
+        _move_model(models["sv"], dev)
+    emb = models["sv"].embed(waves16, batch=sv_batch)
     halves_idx, halves = [], []
     for i, w in enumerate(waves16):
         if len(w) >= 4 * AN_SR:
             m = len(w) // 2
             halves_idx.append(i)
             halves += [w[:m], w[m:]]
-    hemb = models["sv"].embed(halves) if halves else np.zeros((0, 512))
+    hemb = models["sv"].embed(halves, batch=sv_batch) if halves else np.zeros((0, 512))
+    if low_vram:
+        _move_model(models["sv"], "cpu")
     purity = {i: float(hemb[2 * k] @ hemb[2 * k + 1]) for k, i in enumerate(halves_idx)}
     labels = cluster_speakers(emb, thr=cfg.min_spk_sim)
     cents = {}
@@ -698,12 +736,16 @@ def process_recording(src: dict[str, str], input_dir: Path, out: Path, cfg: Cfg,
     # ASR (sorted by length for efficient batching)
     order = sorted(range(len(clips)), key=lambda i: len(waves16[i]))
     asr: dict[int, tuple[str, float]] = {}
+    if low_vram:
+        _move_model(models["asr"], dev)
     for k in range(0, len(order), asr_batch):
         idx = order[k:k + asr_batch]
         for i, res in zip(idx, models["asr"].transcribe([waves16[i] for i in idx], beams=beams)):
             asr[i] = res
         if (k // asr_batch) % 20 == 0:
             log(f"asr {min(k + asr_batch, len(order))}/{len(order)}")
+    if low_vram:
+        _move_model(models["asr"], "cpu")
 
     from data.studio_harvester import studio_acoustics
     from nimruz_tts.textnorm import normalize_for_tts
@@ -795,12 +837,19 @@ def cmd_run(args: argparse.Namespace) -> None:
         srcs = [s for s in srcs if s["file"] in args.files or s["recording_id"] in args.files]
     cfg = Cfg(music_thr=args.music_thr, music_guard_s=args.music_guard)
     device = args.device or pick_device()
-    print(f"device={device} files={len(srcs)}", flush=True)
-    models: dict[str, Any] = {"ast": MusicTagger(device)}
+    low_vram = bool(args.low_vram or _is_low_vram_cuda(device))
+    load_dev = "cpu" if low_vram else device
+    print(f"device={device} low_vram={low_vram} files={len(srcs)}", flush=True)
+    models: dict[str, Any] = {"ast": MusicTagger(load_dev), "device": device, "low_vram": low_vram}
     if args.timeline_only:
         models["timeline_only"] = True
     else:
-        models.update(sv=SpeakerEmbedder(device), asr=Nava(device))
+        models.update(sv=SpeakerEmbedder(load_dev), asr=Nava(load_dev))
+        if low_vram and device.startswith("cuda"):
+            # Keep AST/Nava in FP16 for VRAM safety when staged onto GPU
+            models["ast"].model = models["ast"].model.half()
+            models["asr"].dtype = models["asr"].torch.float16
+            models["asr"].model = models["asr"].model.half()
     (out / "config.json").write_text(json.dumps({
         "version": VERSION, "cfg": cfg.__dict__, "asr": [ASR_MODEL, ASR_REV], "music": [AST_MODEL, AST_REV],
         "speaker": [SV_MODEL, SV_REV], "beams": args.beams, "input": str(input_dir)}, indent=2, default=list))
@@ -811,13 +860,74 @@ def cmd_run(args: argparse.Namespace) -> None:
 
 # ------------------------------------------------------------------------- pack
 
+def _load_speaker_registry(path: Path | None) -> dict[str, dict[str, Any]]:
+    """Load persistent cross-batch speaker registry (`speaker_registry.npz`)."""
+    if path is None or not path.is_file():
+        return {}
+    z = np.load(path, allow_pickle=False)
+    ids = z["speaker_ids"].tolist()
+    vecs = z["centroids"]
+    counts = z["counts"].tolist()
+    genders = z["genders"].tolist()
+    gsources = z["gender_sources"].tolist()
+    members_raw = json.loads(str(z["members_json"].item())) if "members_json" in z else {}
+    reg: dict[str, dict[str, Any]] = {}
+    for sid, vec, cnt, g, gs in zip(ids, vecs, counts, genders, gsources):
+        v = np.asarray(vec, dtype=np.float32)
+        v = v / (np.linalg.norm(v) + 1e-9)
+        reg[str(sid)] = {
+            "centroid": v,
+            "count": int(cnt),
+            "gender": str(g),
+            "gender_source": str(gs),
+            "members": set(members_raw.get(str(sid), [])),
+        }
+    return reg
+
+
+def _save_speaker_registry(path: Path | None, reg: dict[str, dict[str, Any]]) -> None:
+    if path is None or not reg:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sids = sorted(reg.keys())
+    vecs = np.stack([reg[s]["centroid"] for s in sids]).astype(np.float32)
+    counts = np.array([int(reg[s]["count"]) for s in sids], dtype=np.int32)
+    genders = np.array([str(reg[s]["gender"]) for s in sids])
+    gsources = np.array([str(reg[s]["gender_source"]) for s in sids])
+    members_json = json.dumps({s: sorted(reg[s]["members"]) for s in sids}, ensure_ascii=False)
+    tmp = path.with_suffix(".partial.npz")
+    np.savez(
+        tmp,
+        speaker_ids=np.array(sids),
+        centroids=vecs,
+        counts=counts,
+        genders=genders,
+        gender_sources=gsources,
+        members_json=np.array(members_json),
+    )
+    tmp.replace(path)
+
+
+def _next_auto_speaker_id(tag: str, used_ids: set[str]) -> str:
+    prefix = f"pod:spk_{tag}"
+    max_num = 0
+    for sid in used_ids:
+        if sid.startswith(prefix) and sid[len(prefix):].isdigit():
+            max_num = max(max_num, int(sid[len(prefix):]))
+    n = max_num + 1
+    while f"{prefix}{n:02d}" in used_ids:
+        n += 1
+    return f"{prefix}{n:02d}"
+
+
 def link_speakers_across_recordings(
     out: Path,
     by_rec: dict[str, list[dict[str, Any]]],
     srcs: dict[str, dict[str, str]],
     thr: float = Cfg.cross_rec_spk_thr,
+    registry_path: Path | None = None,
 ) -> tuple[dict[tuple[str, int], str], dict[str, tuple[str, str]], dict[str, float | None]]:
-    """Link same-voice clusters across episodes using saved WavLM-SV centroids.
+    """Link same-voice clusters across episodes (and across batches via `registry_path`).
 
     Returns:
       - key_to_spk: {(recording_id, local_cluster): global_speaker_id}
@@ -826,13 +936,19 @@ def link_speakers_across_recordings(
     """
     keys: list[tuple[str, int]] = []
     vecs: list[np.ndarray] = []
+    key_vec: dict[tuple[str, int], tuple[np.ndarray, int]] = {}
     for rid in sorted(by_rec.keys()):
         cpath = out / "recordings" / slug(rid) / "centroids.npz"
         if cpath.is_file():
             z = np.load(cpath)
-            for cid, vec in zip(z["cluster_ids"].tolist(), z["centroids"]):
-                keys.append((rid, int(cid)))
-                vecs.append(np.asarray(vec, dtype=np.float32))
+            cnts = z["counts"].tolist() if "counts" in z else [1] * len(z["cluster_ids"])
+            for cid, vec, cnt in zip(z["cluster_ids"].tolist(), z["centroids"], cnts):
+                v = np.asarray(vec, dtype=np.float32)
+                v = v / (np.linalg.norm(v) + 1e-9)
+                k = (rid, int(cid))
+                keys.append(k)
+                vecs.append(v)
+                key_vec[k] = (v, max(1, int(cnt)))
     key_to_gid: dict[tuple[str, int], int] = {}
     if vecs:
         mat = np.stack(vecs)
@@ -863,10 +979,13 @@ def link_speakers_across_recordings(
         reverse=True,
     )
 
+    registry = _load_speaker_registry(registry_path)
+    member_to_sid = {mk: sid for sid, entry in registry.items() for mk in entry["members"]}
+    used_ids: set[str] = set(registry.keys())
+
     key_to_spk: dict[tuple[str, int], str] = {}
     spk_gender: dict[str, tuple[str, str]] = {}
     spk_med_f0: dict[str, float | None] = {}
-    gender_counters = Counter()
 
     for gid in ordered_gids:
         rr = gid_clips[gid]
@@ -874,32 +993,87 @@ def link_speakers_across_recordings(
         med_f0 = round(float(np.median(f0s)), 1) if f0s else None
         auto_g = infer_gender_from_f0(f0s)
 
-        # Check if any recording in this global speaker cluster supplied a manual speaker name / gender
+        # Weighted mean centroid for this global cluster (for cross-batch linking)
+        g_vecs = [key_vec[k] for k in gid_keys[gid] if k in key_vec]
+        g_cent: np.ndarray | None = None
+        g_cnt = 0
+        if g_vecs:
+            wsum = sum(v * cnt for v, cnt in g_vecs)
+            g_cnt = sum(cnt for _, cnt in g_vecs)
+            g_cent = (wsum / (np.linalg.norm(wsum) + 1e-9)).astype(np.float32)
+
+        # Check if any recording in this global cluster supplied manual speaker names / genders
+        # Supports both single-speaker (`pegah`) and semicolon-separated multi-speaker (`ali;sara`)
         manual_name, manual_g = "", ""
         for rid, cid in gid_keys[gid]:
             s = srcs.get(rid, {})
             spks = [x.strip() for x in (s.get("speakers") or "").split(";") if x.strip()]
             gends = [x.strip().upper() for x in (s.get("gender") or "").split(";") if x.strip()]
-            if len(spks) == 1 and cid == 0:
-                manual_name = spks[0]
-                if gends and gends[0] in ("M", "F"):
+            if spks and cid < len(spks):
+                manual_name = spks[cid]
+                if gends and cid < len(gends) and gends[cid] in ("M", "F"):
+                    manual_g = gends[cid]
+                elif len(gends) == 1 and gends[0] in ("M", "F"):
                     manual_g = gends[0]
                 break
 
         g = manual_g or auto_g
         g_src = "manual" if manual_g else "auto_f0"
+        mkeys = [f"{rid}#{cid}" for rid, cid in gid_keys[gid]]
+
         if manual_name:
             spk_id = manual_name if manual_name.startswith("pod:") else f"pod:{slug(manual_name)}"
         else:
-            tag = g.lower() if g in ("M", "F") else "u"
-            gender_counters[tag] += 1
-            spk_id = f"pod:spk_{tag}{gender_counters[tag]:02d}"
+            # 1) Idempotent re-pack: reuse existing registry ID if any member key is already registered
+            reused = next((member_to_sid[mk] for mk in mkeys if mk in member_to_sid), "")
+            # 2) Cross-batch centroid match: link to an existing speaker if cosine >= thr
+            if not reused and g_cent is not None and registry:
+                best_sid, best_sim = "", -1.0
+                for r_sid, entry in registry.items():
+                    sim = float(g_cent @ entry["centroid"])
+                    if sim > best_sim:
+                        best_sim, best_sid = sim, r_sid
+                if best_sim >= thr:
+                    reused = best_sid
+            if reused:
+                spk_id = reused
+                if not manual_g and registry[reused]["gender_source"] == "manual":
+                    g = registry[reused]["gender"]
+                    g_src = "manual"
+            else:
+                tag = g.lower() if g in ("M", "F") else "u"
+                spk_id = _next_auto_speaker_id(tag, used_ids)
 
+        used_ids.add(spk_id)
         for k in gid_keys[gid]:
             key_to_spk[k] = spk_id
         spk_gender[spk_id] = (g, g_src)
         spk_med_f0[spk_id] = med_f0
 
+        # Update persistent cross-batch speaker registry (skip re-weighting already-registered members)
+        if g_cent is not None:
+            if spk_id in registry:
+                entry = registry[spk_id]
+                new_mkeys = [mk for mk in mkeys if mk not in entry["members"]]
+                if new_mkeys:
+                    tot_c = entry["count"] + g_cnt
+                    merged = entry["centroid"] * entry["count"] + g_cent * g_cnt
+                    entry["centroid"] = (merged / (np.linalg.norm(merged) + 1e-9)).astype(np.float32)
+                    entry["count"] = tot_c
+                    entry["members"].update(new_mkeys)
+                if g_src == "manual" or entry["gender"] == "U":
+                    entry["gender"] = g
+                    entry["gender_source"] = g_src
+            else:
+                registry[spk_id] = {
+                    "centroid": g_cent,
+                    "count": max(1, g_cnt),
+                    "gender": g,
+                    "gender_source": g_src,
+                    "members": set(mkeys),
+                }
+
+    _save_speaker_registry(registry_path, registry)
     return key_to_spk, spk_gender, spk_med_f0
 
 
@@ -943,8 +1117,13 @@ def cmd_pack(args: argparse.Namespace) -> None:
     for r in rows:
         by_rec[r["recording_id"]].append(r)
 
+    cat_dir = Path(args.catalog_dir) if args.catalog_dir else out.parent
     key_to_spk, spk_gender, spk_med_f0 = link_speakers_across_recordings(
-        out, by_rec, srcs, thr=float(cfgj.get("cfg", {}).get("cross_rec_spk_thr", Cfg.cross_rec_spk_thr))
+        out,
+        by_rec,
+        srcs,
+        thr=float(cfgj.get("cfg", {}).get("cross_rec_spk_thr", Cfg.cross_rec_spk_thr)),
+        registry_path=cat_dir / "speaker_registry.npz",
     )
 
     manifest: list[dict[str, Any]] = []
@@ -958,7 +1137,7 @@ def cmd_pack(args: argparse.Namespace) -> None:
             spk = key_to_spk[(rid, int(r["cluster"]))]
             g, g_src = spk_gender[spk]
             status, reason = r["status"], r["reason"]
-            if len(speakers) == 1 and r["cluster"] != 0 and status == "review":
+            if speakers and int(r["cluster"]) >= len(speakers) and status == "review":
                 status, reason = "hold", "not_main_speaker"
             if r.get("text") and frozen_hashes:
                 excl = is_excluded_text(r["text"], frozen_hashes)
@@ -1070,11 +1249,11 @@ def cmd_pack(args: argparse.Namespace) -> None:
     for g in ("M", "F", "U"):
         g_spks = [s for s in speakers_roster if s["gender"] == g]
         if g_spks:
-            g_min = sum(s["review_min"] for s in g_spks)
+            g_sec = sum(x["duration_sec"] for x in review if x["gender"] == g)
             gender_balance[g] = {
                 "speakers": len(g_spks),
-                "review_min": round(g_min, 2),
-                "share": round((g_min * 60.0) / total_rev_s, 4),
+                "review_min": round(g_sec / 60.0, 2),
+                "share": round(g_sec / total_rev_s, 4),
             }
 
     bucket = Counter(m["length_bucket"] for m in review)
@@ -1104,7 +1283,6 @@ def cmd_pack(args: argparse.Namespace) -> None:
     }
     (out / "summary.json").write_text(json.dumps(summ, indent=2, ensure_ascii=False) + "\n")
     from data.podcast_catalog import update_catalog
-    cat_dir = Path(args.catalog_dir) if args.catalog_dir else out.parent
     update_catalog(out, catalog_dir=cat_dir)
     print(f"catalog updated: {cat_dir / 'catalog.json'} & {cat_dir / 'dashboard.html'}")
     print(json.dumps(summ, indent=2, ensure_ascii=False))
@@ -1130,40 +1308,47 @@ Not for redistribution.
 
 
 def cmd_upload(args: argparse.Namespace) -> None:
+    import shutil
     from huggingface_hub import HfApi
     out = Path(args.out)
     manifest = read_jsonl(out / "manifest.jsonl")
     keep = [m for m in manifest if m["status"] in args.status]
     stage = out / "_hf_stage"
     if stage.exists():
-        import shutil
         shutil.rmtree(stage)
     batch = args.batch_name or out.name
-    (stage / "data" / batch).mkdir(parents=True)
-    meta = []
-    for m in keep:
-        rel = Path("data") / batch / m["audio_path"].replace("recordings/", "").replace("/audio/", "/")
-        dst = stage / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.hardlink_to((out / m["audio_path"]).resolve())
-        meta.append({"file_name": str(rel.relative_to(Path("data") / batch)), **m, "audio_path": str(rel)})
-    write_jsonl(stage / "data" / batch / "metadata.jsonl", meta)
-    for f in ("summary.json", "speakers.json", "config.json"):
-        if (out / f).is_file():
-            (stage / "data" / batch / f).write_text((out / f).read_text())
-    api = HfApi()
-    api.create_repo(args.repo, repo_type="dataset", private=True, exist_ok=True)
-    info = api.repo_info(args.repo, repo_type="dataset")
-    if not getattr(info, "private", False):
-        raise SystemExit(f"Refusing to upload: {args.repo} is not private")
-    readme = stage / "README.md"
-    readme.write_text(DATASET_CARD.format(version=VERSION, asr=f"{ASR_MODEL}@{ASR_REV[:8]}"))
-    api.upload_folder(folder_path=str(stage), repo_id=args.repo, repo_type="dataset",
-                      commit_message=f"{batch}: {len(keep)} clips ({','.join(args.status)})")
-    from data.podcast_catalog import update_catalog
-    cat_dir = Path(args.catalog_dir) if args.catalog_dir else out.parent
-    update_catalog(out, catalog_dir=cat_dir, uploaded_repo=args.repo, batch_name=batch)
-    print(f"uploaded {len(keep)} clips → https://huggingface.co/datasets/{args.repo} (private)")
+    try:
+        (stage / "data" / batch).mkdir(parents=True)
+        meta = []
+        for m in keep:
+            rel = Path("data") / batch / m["audio_path"].replace("recordings/", "").replace("/audio/", "/")
+            dst = stage / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.hardlink_to((out / m["audio_path"]).resolve())
+            meta.append({
+                "file_name": rel.relative_to(Path("data") / batch).as_posix(),
+                **m,
+                "audio_path": rel.as_posix(),
+            })
+        write_jsonl(stage / "data" / batch / "metadata.jsonl", meta)
+        for f in ("summary.json", "speakers.json", "config.json"):
+            if (out / f).is_file():
+                (stage / "data" / batch / f).write_text((out / f).read_text())
+        api = HfApi()
+        api.create_repo(args.repo, repo_type="dataset", private=True, exist_ok=True)
+        info = api.repo_info(args.repo, repo_type="dataset")
+        if not getattr(info, "private", False):
+            raise SystemExit(f"Refusing to upload: {args.repo} is not private")
+        readme = stage / "README.md"
+        readme.write_text(DATASET_CARD.format(version=VERSION, asr=f"{ASR_MODEL}@{ASR_REV[:8]}"))
+        api.upload_folder(folder_path=str(stage), repo_id=args.repo, repo_type="dataset",
+                          commit_message=f"{batch}: {len(keep)} clips ({','.join(args.status)})")
+        from data.podcast_catalog import update_catalog
+        cat_dir = Path(args.catalog_dir) if args.catalog_dir else out.parent
+        update_catalog(out, catalog_dir=cat_dir, uploaded_repo=args.repo, batch_name=batch)
+        print(f"uploaded {len(keep)} clips → https://huggingface.co/datasets/{args.repo} (private)")
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
 
 
 def main() -> None:
@@ -1178,6 +1363,7 @@ def main() -> None:
     p.add_argument("--device", default="")
     p.add_argument("--beams", type=int, default=1)
     p.add_argument("--asr-batch", type=int, default=8)
+    p.add_argument("--low-vram", action="store_true", help="stage AST/WavLM/Nava on GPU one at a time (auto-enabled on <=8.5 GB CUDA)")
     p.add_argument("--music-thr", type=float, default=Cfg.music_thr)
     p.add_argument("--music-guard", type=float, default=Cfg.music_guard_s)
     p.add_argument("--max-clips", type=int, default=0, help="cap clips per recording (fast smoke test)")
@@ -1199,8 +1385,15 @@ def main() -> None:
     if args.cmd == "catalog":
         from data.podcast_catalog import update_catalog
         root = Path(args.root).resolve()
+        cat_path = root / "catalog.json"
+        prev_repos: dict[str, str] = {}
+        if cat_path.is_file():
+            old = json.loads(cat_path.read_text(encoding="utf-8"))
+            prev_repos = {k: str(v.get("uploaded_repo") or "") for k, v in (old.get("batches") or {}).items()}
+            cat_path.unlink()
         for summ in sorted(root.glob("*/summary.json")):
-            update_catalog(summ.parent, catalog_dir=root)
+            bname = summ.parent.name
+            update_catalog(summ.parent, catalog_dir=root, uploaded_repo=prev_repos.get(bname, ""))
         print(f"rebuilt {root / 'catalog.json'} & {root / 'dashboard.html'}")
         return
     {"init": cmd_init, "run": cmd_run, "pack": cmd_pack, "upload": cmd_upload}[args.cmd](args)

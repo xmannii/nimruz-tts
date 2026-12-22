@@ -60,8 +60,9 @@ No GitHub checkout is needed. The last cell starts the run.
 """, "markdown")
 for name in ("data/__init__.py", "train/__init__.py", "nimruz_tts/__init__.py",
              "nimruz_tts/textnorm.py", "nimruz_tts/pashmak3.py", "nimruz_tts/model_torch.py",
-             "nimruz_tts/lora.py", "nimruz_tts/fa_pronunciation.py", "nimruz_tts/g2p_negara.py",
-             "data/phonemize_manifests.py", "train/dataset.py", "train/train_caramel.py",
+             "nimruz_tts/lora.py", "nimruz_tts/fa_pronunciation.py", "nimruz_tts/ezafe_head.py",
+             "nimruz_tts/g2p_negara.py",
+             "data/phonemize_manifests.py", "train/dataset.py", "train/verified_pairs.py", "train/train_caramel.py",
              "train/kaggle_r4.py"):
     code = (ROOT / name).read_text()
     assert "'''" not in code

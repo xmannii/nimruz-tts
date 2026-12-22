@@ -70,6 +70,24 @@ def fingerprint(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:24]
 
 
+def frontend_fingerprint(model_dir: Path, head: Path | None, num_beams: int,
+                         phonemize_latin: bool, tag_latin: bool) -> str:
+    """Bind a resumable label to the converter, weights and decoding options."""
+    h = hashlib.sha256()
+    h.update(json.dumps([num_beams, phonemize_latin, tag_latin, "normalize=True"]).encode())
+    pkg = Path(__file__).resolve().parents[1] / "nimruz_tts"
+    files = [(name, pkg / name) for name in
+             ("g2p_negara.py", "ezafe_head.py", "fa_pronunciation.py", "textnorm.py")]
+    files.extend((p.name, p) for p in sorted(model_dir.glob("*"))
+                 if p.is_file() and p.suffix in {".safetensors", ".bin", ".json", ".model", ".txt"})
+    if head is not None:
+        files.append(("ezafe_head", head))
+    for name, path in files:
+        with path.open("rb") as stream:
+            h.update(name.encode() + b"\0" + hashlib.file_digest(stream, "sha256").digest())
+    return h.hexdigest()
+
+
 def check_label(text: str, phones: str, phonemize_latin: bool = False) -> bool:
     """Flag severe mismatches for manual review before publishing labels."""
     cleaned = phones.replace("<en>", "").replace("</en>", "")
@@ -86,6 +104,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Phonemize Persian latent manifests with Negara v7.1")
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--negara-dir", type=Path, default=DEFAULT_NEGARA_DIR)
+    parser.add_argument("--ezafe-head", type=Path, help="Use the same trained Ezafe head as the API")
     parser.add_argument("--out", type=Path, default=None, help="Output JSONL (default: <data-dir>/phonemes_negara_v71_r4.jsonl)")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--batch-size", type=int, default=128)
@@ -102,14 +121,20 @@ def main() -> None:
         parser.error("Cannot enable both --phonemize-latin and --tag-latin")
     if not 0 <= args.quarantine_fraction <= 1:
         parser.error("quarantine-fraction must be in [0,1]")
+    historical = {"phonemes_negara_v71_r4.jsonl", "phonemes_pashmak25_g2pv3.jsonl",
+                  "phonemes_pashmak3_g2pv3_v2.jsonl"}
+    if args.ezafe_head and (not args.out or args.out.name in historical):
+        parser.error("--ezafe-head requires a dedicated --out file, separate from historic caches")
 
     out_path = args.out or (args.data_dir / "phonemes_negara_v71_r4.jsonl")
+    frontend_id = frontend_fingerprint(args.negara_dir, args.ezafe_head, args.num_beams,
+                                       args.phonemize_latin, args.tag_latin)
+    print(f"Frontend SHA-256: {frontend_id}", flush=True)
     rows = collect_persian_rows(args.data_dir)
     if not rows:
         raise RuntimeError(f"No Persian clips found in {args.data_dir}")
 
-    # Resume only labels from the same transcript. The R4 filename isolates
-    # older converters. A partial run never appears as a complete sidecar.
+    # A transcript alone cannot distinguish the old frontend from a newly trained head.
     pending_path = out_path.with_suffix(".partial")
     input_hash = {cid: fingerprint(t) for cid, t in rows}
     existing: Dict[str, str] = {}
@@ -125,14 +150,16 @@ def main() -> None:
                         if path == pending_path and not line.endswith("\n"):
                             break
                         raise
-                    if rec["id"] in input_hash and rec.get("text_hash") == input_hash[rec["id"]]:
+                    if (rec.get("frontend_sha256") == frontend_id and rec["id"] in input_hash
+                            and rec.get("text_hash") == input_hash[rec["id"]]):
                         existing[rec["id"]] = rec["text_phoneme"]
 
     todo = [(cid, txt) for cid, txt in rows if cid not in existing]
     print(f"Found {len(rows):,} Persian clips ({len(existing):,} already done, {len(todo):,} remaining).", flush=True)
 
     if todo:
-        g2p = NegaraG2P(checkpoint_dir=args.negara_dir, device=args.device, num_beams=args.num_beams)
+        g2p = NegaraG2P(checkpoint_dir=args.negara_dir, device=args.device, num_beams=args.num_beams,
+                        ezafe_head_path=args.ezafe_head)
         t0 = time.monotonic()
         chunk_size = max(args.batch_size * 8, 512)
         if pending_path.exists() and pending_path.stat().st_size:
@@ -155,7 +182,8 @@ def main() -> None:
                 )
                 for cid, ph in zip(cids, phones, strict=True):
                     existing[cid] = ph
-                    rec = {"id": cid, "text_hash": input_hash[cid], "text_phoneme": ph}
+                    rec = {"id": cid, "text_hash": input_hash[cid], "text_phoneme": ph,
+                           "frontend_sha256": frontend_id}
                     out_f.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 out_f.flush()
                 done = start + len(chunk)
@@ -184,7 +212,8 @@ def main() -> None:
     tmp = out_path.with_suffix(".tmp")
     with tmp.open("w", encoding="utf-8") as f:
         for cid, txt in rows:
-            rec = {"id": cid, "text_hash": input_hash[cid], "text_phoneme": existing[cid]}
+            rec = {"id": cid, "text_hash": input_hash[cid], "text_phoneme": existing[cid],
+                   "frontend_sha256": frontend_id}
             if cid in excluded:
                 rec["exclude"] = True
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")

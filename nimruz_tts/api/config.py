@@ -49,6 +49,11 @@ def _default_g2p_dir() -> Path:
     return REPO_ROOT / "weights" / "negara-g2p-v7.1"
 
 
+def _default_ezafe_head_path() -> Optional[Path]:
+    v4 = REPO_ROOT / "weights" / "nimruz-g2p-v4-ezafe" / "ezafe_head.pt"
+    return v4 if v4.exists() else None
+
+
 def _parse_csv(raw: Optional[str]) -> Tuple[str, ...]:
     if not raw:
         return ()
@@ -69,6 +74,7 @@ class APISettings:
     voices_path: Optional[Path] = None
     voices_manifest: Optional[Path] = None
     g2p_dir: Optional[Path] = field(default_factory=_default_g2p_dir)
+    ezafe_head_path: Optional[Path] = field(default_factory=_default_ezafe_head_path)
     g2p_device: str = "cpu"
     text_mode: TextMode = "phoneme"
     phonemize_latin: bool = True
@@ -83,6 +89,8 @@ class APISettings:
     default_steps: int = 16
     default_stream_steps: int = 8
     default_best_of: int = 2
+    # Buffered synthesis on backends supporting previous audio. Streaming is independent.
+    enable_continuation: bool = True
     default_seed: int = 697
     default_schedule: str = "cosine125_180"
     enable_mastering: bool = True
@@ -113,6 +121,12 @@ class APISettings:
         else:
             g2p_dir = _env_path("PASHMAK_G2P_DIR", _default_g2p_dir())
 
+        ezafe_raw = os.getenv("PASHMAK_EZAFE_HEAD")
+        if ezafe_raw is not None and ezafe_raw.strip().lower() in {"none", "off", "disabled"}:
+            ezafe_head_path: Optional[Path] = None
+        else:
+            ezafe_head_path = _env_path("PASHMAK_EZAFE_HEAD", _default_ezafe_head_path())
+
         backend_raw = os.getenv("PASHMAK_BACKEND", "auto").strip().lower()
         if backend_raw not in {"auto", "mlx", "torch", "mock"}:
             raise ValueError(f"Invalid PASHMAK_BACKEND={backend_raw!r}; expected auto|mlx|torch|mock")
@@ -132,6 +146,7 @@ class APISettings:
             voices_path=_env_path("PASHMAK_VOICES_PATH"),
             voices_manifest=_env_path("PASHMAK_VOICES_MANIFEST"),
             g2p_dir=g2p_dir,
+            ezafe_head_path=ezafe_head_path,
             g2p_device=os.getenv("PASHMAK_G2P_DEVICE", "cpu").strip() or "cpu",
             text_mode=text_mode_raw,  # type: ignore[arg-type]
             phonemize_latin=_env_bool("PASHMAK_PHONEMIZE_LATIN", True),
@@ -142,6 +157,7 @@ class APISettings:
             default_steps=_env_int("PASHMAK_DEFAULT_STEPS", 16),
             default_stream_steps=_env_int("PASHMAK_DEFAULT_STREAM_STEPS", 8),
             default_best_of=_env_int("PASHMAK_DEFAULT_BEST_OF", 2),
+            enable_continuation=_env_bool("PASHMAK_ENABLE_CONTINUATION", True),
             default_seed=_env_int("PASHMAK_DEFAULT_SEED", 697),
             default_schedule=os.getenv("PASHMAK_DEFAULT_SCHEDULE", "cosine125_180").strip(),
             enable_mastering=_env_bool("PASHMAK_ENABLE_MASTERING", True),

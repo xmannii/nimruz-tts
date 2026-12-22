@@ -201,8 +201,10 @@ class TextFrontend:
         default_text_mode: str = "phoneme",
         default_phonemize_latin: bool = True,
         cache_size: int = 256,
+        ezafe_head_path: Optional[Path] = None,
     ) -> None:
         self.g2p_dir = Path(g2p_dir) if g2p_dir is not None else None
+        self.ezafe_head_path = Path(ezafe_head_path) if ezafe_head_path is not None else None
         self.device = device
         self.default_text_mode = default_text_mode
         self.default_phonemize_latin = default_phonemize_latin
@@ -214,7 +216,17 @@ class TextFrontend:
         if self.g2p_dir is not None and self.g2p_dir.exists():
             from nimruz_tts.g2p_negara import NegaraG2P
 
-            self._g2p = NegaraG2P(checkpoint_dir=self.g2p_dir, device=device, num_beams=1)
+            active_ezafe = (
+                self.ezafe_head_path
+                if (self.ezafe_head_path is not None and self.ezafe_head_path.exists())
+                else None
+            )
+            self._g2p = NegaraG2P(
+                checkpoint_dir=self.g2p_dir,
+                device=device,
+                num_beams=1,
+                ezafe_head_path=active_ezafe,
+            )
 
     @property
     def g2p_loaded(self) -> bool:

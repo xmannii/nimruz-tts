@@ -12,6 +12,7 @@ Hugging Face Hub push & resume, plus clean timeout exit (`--max-hours 11.0`) for
 from __future__ import annotations
 
 import argparse
+import hashlib
 from collections import Counter
 from contextlib import nullcontext
 import json
@@ -75,19 +76,45 @@ def cosine_lr(step: int, warmup: int, total: int, peak_lr: float, min_lr: float)
 
 
 def push_ckpt_to_hub(
-    repo_id: str, ckpt_path: Path, state_path: Path, token: str | None, hub_prefix: str = "checkpoints"
+    repo_id: str, ckpt_path: Path, state_path: Path, token: str | None, hub_prefix: str = "checkpoints",
+    verify: bool = False,
 ) -> None:
     from huggingface_hub import HfApi
 
     api = HfApi(token=token)
-    api.create_repo(repo_id, repo_type="model", private=True, exist_ok=True)
-    if not api.model_info(repo_id).private:
+    if not verify:
+        api.create_repo(repo_id, repo_type="model", private=True, exist_ok=True)
+    head = api.model_info(repo_id, files_metadata=verify)
+    if not head.private:
         raise PermissionError("Refusing to publish private checkpoints to a public model")
     from huggingface_hub import CommitOperationAdd
     prefix = hub_prefix.strip("/") or "checkpoints"
-    api.create_commit(repo_id=repo_id, commit_message=f"Save {prefix}/{ckpt_path.stem}",
+    if verify:
+        with ckpt_path.open("rb") as f:
+            weight_hash = hashlib.file_digest(f, "sha256").hexdigest()
+        body = state_path.read_bytes()
+        state_hash = hashlib.sha1(f"blob {len(body)}\0".encode() + body).hexdigest()
+
+        def matches(info):
+            files = {s.rfilename: s for s in info.siblings}
+            w, j = (files.get(f"{prefix}/{p.name}") for p in (ckpt_path, state_path))
+            if not w and not j:
+                return False
+            if not (info.private and w and w.lfs and w.lfs.sha256 == weight_hash and j
+                    and (j.lfs.sha256 == hashlib.sha256(body).hexdigest() if j.lfs else j.blob_id == state_hash)):
+                raise FileExistsError(f"Remote checkpoint mismatch at {prefix}/{ckpt_path.stem}")
+            return True
+        if matches(head):  # Commit succeeded but the client lost the response.
+            print(f"[hub] Verified existing {prefix}/{ckpt_path.stem} at {head.sha}", flush=True)
+            return
+    commit = api.create_commit(repo_id=repo_id, commit_message=f"Save {prefix}/{ckpt_path.stem}",
+                      parent_commit=head.sha if verify else None,
                       operations=[CommitOperationAdd(path_in_repo=f"{prefix}/{f.name}",
                                                      path_or_fileobj=str(f)) for f in (ckpt_path, state_path)])
+    if verify:
+        if not matches(api.model_info(repo_id, revision=commit.oid, files_metadata=True)):
+            raise RuntimeError("Missing checkpoint pair after upload")
+        print(f"[hub] Verified {prefix}/{ckpt_path.stem} at {commit.oid} sha256={weight_hash}", flush=True)
     print(f"[hub] Uploaded {prefix}/{ckpt_path.name} to {repo_id}", flush=True)
 
 
@@ -151,6 +178,7 @@ def main() -> None:
     parser.add_argument("--extra-res-layers", type=int, default=0, help="Zero-init TransformerBlocks appended to residual_lm")
     parser.add_argument("--enable-style-encoder", action="store_true", help="Attach zero-init 10D ContinuousStyleEncoder to base_lm + LocDiT")
     parser.add_argument("--continuation-prob", type=float, default=0.0, help="Probability of rolling audio-continuation training pairs")
+    parser.add_argument("--verified-pairs", type=Path, help="Reviewed JSONL. Use continuation-prob as an exact share of all draws.")
     parser.add_argument(
         "--continuation-sources",
         type=str,
@@ -183,6 +211,10 @@ def main() -> None:
     parser.add_argument("--use-8bit-adam", action="store_true")
     parser.add_argument("--log-every", type=int, default=10)
     parser.add_argument("--save-every", type=int, default=500)
+    parser.add_argument("--save-steps", type=int, nargs="+", help="Explicit milestones instead of periodic saves. Always save at normal exit.")
+    parser.add_argument("--stop-file", type=Path, help="Single GPU. Finish the update, save and exit when this file appears.")
+    parser.add_argument("--verify-hub", action="store_true", help="Require an existing private repo and verify both uploaded files.")
+    parser.add_argument("--run-manifest", type=Path, help="Public-safe recipe and input hashes for checkpoint metadata")
     parser.add_argument("--resume", type=Path, default=None, help="Path to ckpt_step_XXXXX.safetensors")
     parser.add_argument(
         "--init-from",
@@ -254,6 +286,12 @@ def main() -> None:
         parser.error("Cannot pass both --resume and --init-from")
 
     rank, local_rank, world_size, device = setup_distributed()
+    if (args.stop_file or args.verified_pairs) and world_size != 1:
+        parser.error("The stop file and verified-pair schedule require a single process")
+    if args.verified_pairs and (not args.init_from or args.resume or not args.full_model
+                                or not args.freeze_feat_encoder or args.pashmak3 or not args.frozen_val):
+        parser.error("Verified histories require a fresh full-model warm start with frozen encoder and validation split")
+    manifest = json.loads(args.run_manifest.read_text()) if args.run_manifest else None
     is_main = rank == 0
     torch.manual_seed(args.seed + rank)
 
@@ -339,6 +377,11 @@ def main() -> None:
 
     start_step = 0
     best_step, best_loss = None, None
+    if args.verified_pairs:
+        trainable = {k: v for k, v in model.named_parameters() if v.requires_grad}
+        if (p3_pre_applied or set(trainable) != set(init_state)
+                or any(trainable[k].shape != v.shape or v.dtype != torch.bfloat16 for k, v in init_state.items())):
+            raise ValueError("Phase 2 parent does not exactly match the trainable BF16 tensors")
     if init_state is not None and not p3_pre_applied:
         direct_loaded, lora_merged = apply_init_checkpoint(
             model,
@@ -348,6 +391,9 @@ def main() -> None:
         )
         if direct_loaded + lora_merged == 0:
             raise ValueError(f"Loaded 0 matching trainable tensors from --init-from {args.init_from}")
+        if args.verified_pairs and any(not torch.equal(p.detach().to(device="cpu", dtype=torch.bfloat16),
+                                                       init_state[k]) for k, p in trainable.items()):
+            raise ValueError("Phase 2 failed step-zero parent parity")
         if is_main:
             print(
                 f"Warm-started from {args.init_from} ({direct_loaded} direct tensors, {lora_merged} auto-merged LoRA layers; fresh step=0 schedule)",
@@ -446,12 +492,30 @@ def main() -> None:
         verified_adjacent_only=not args.allow_non_adjacent_continuation,
         max_adjacent_gap_sec=args.max_adjacent_gap_sec,
         continuation_sources=continuation_sources,
+        verified_pairs=args.verified_pairs,
         allowlist_path=args.allowlist,
         frozen_val_path=args.frozen_val,
         phoneme_drop_prob=args.phoneme_drop_prob,
         include_style_vec=(getattr(raw_model, "style_encoder", None) is not None),
     )
     sampler = None
+    if args.verified_pairs:
+        print(f"[pairs] {dataset.pair_summary}", flush=True)
+    if manifest and manifest.get("recipe") == "pashmak31":
+        if (len(dataset.items) != 112416 + 800 or len(dataset.validation_samples) != 96
+                or dataset.allowlist_stats["admitted_clips"] != 11478
+                or sum(row["source"] == "caramel2_replay" for row in dataset.items) != 800
+                or sum(dataset.items[i]["source"] == "caramel2_replay" for i in dataset.index_map) != len(dataset) // 20):
+            raise ValueError("Unexpected Pashmak 3.1 training split or replay schedule")
+        if manifest["phase"] == 2 and (not args.verified_pairs
+                or dataset.pair_summary["sha256"] != manifest["pairs_sha256"]
+                or dataset.pair_summary["planned"] != 640):
+            raise ValueError("Phase 2 requires the exact approved continuation plan")
+        if manifest["phase"] == 1 and (args.verified_pairs or args.continuation_prob):
+            raise ValueError("Phase 1 requires zero history")
+        if len(trainable_params) != 303 or any(p.dtype != torch.float32 for p in trainable_params):
+            raise ValueError("Expected 303 FP32 trainable tensors")
+        print("[preflight] Verified 303 trainable tensors, 113216 training clips, 96 held out", flush=True)
     if world_size > 1:
         sampler = DistributedSampler(dataset, num_replicas=world_size, rank=rank, shuffle=not dataset.full_mix)
     loader = DataLoader(
@@ -563,6 +627,12 @@ def main() -> None:
         }
         if not is_main:
             return
+        if args.verified_pairs:
+            expected = sum(pos < cur_step * effective_batch for pos in dataset.verified_plan)
+            if (all_rank_stats["cont_with_ref"] != expected or all_rank_stats["cont_no_ref"]
+                    or all_rank_stats["hist_dropped_budget"] or all_rank_stats["ref_dropped_budget"]):
+                raise RuntimeError("Observed continuation or reference counts differ from the verified plan")
+            print(f"[pairs] step={cur_step} {dataset.pair_stats()}", flush=True)
         ckpt_path = args.out_dir / f"ckpt_step_{cur_step:06d}.safetensors"
         state_path = args.out_dir / f"ckpt_step_{cur_step:06d}.json"
         save_file(extract_trainable_state_dict(raw_model, save_dtype=torch.bfloat16), str(ckpt_path))
@@ -574,6 +644,8 @@ def main() -> None:
                     "best_step": best_step,
                     "best_validation_loss": best_loss,
                     "run_id": args.run_id,
+                    "run_manifest": manifest,
+                    "verified_pair_stats": dataset.pair_stats() if args.verified_pairs else None,
                     "max_steps": args.max_steps,
                     "schedule_steps": schedule_steps,
                     "lora_r": args.lora_r,
@@ -605,11 +677,12 @@ def main() -> None:
         if args.push_to_hub:
             for attempt in range(4):
                 try:
-                    push_ckpt_to_hub(args.push_to_hub, ckpt_path, state_path, token, hub_prefix=args.hub_prefix)
+                    push_ckpt_to_hub(args.push_to_hub, ckpt_path, state_path, token, hub_prefix=args.hub_prefix,
+                                     verify=args.verify_hub)
                     break
                 except Exception as exc:
                     status = getattr(getattr(exc, "response", None), "status_code", None)
-                    if (attempt == 3 or isinstance(exc, PermissionError)
+                    if (attempt == 3 or isinstance(exc, (PermissionError, FileExistsError))
                             or (status is not None and status < 500 and status not in {408, 429})):
                         raise
                     delay = 10 * (2 ** attempt)
@@ -748,11 +821,18 @@ def main() -> None:
                     timed_out = timeout.item()
                 if timed_out and gate and step < gate:
                     raise RuntimeError("Session time limit reached before passing health checks")
-                if step == args.first_save or step % args.save_every == 0 or timed_out or step == args.max_steps:
+                requested_stop = args.stop_file is not None and args.stop_file.exists()
+                if requested_stop and gate and step < gate:
+                    raise RuntimeError("Stop requested before passing health checks")
+                milestone = (step in args.save_steps if args.save_steps is not None
+                             else step == args.first_save or step % args.save_every == 0)
+                if milestone or requested_stop or timed_out or step == args.max_steps:
                     save_checkpoint(step)
                     if world_size > 1:
                         dist.barrier()
-                if timed_out or step == args.max_steps:
+                if requested_stop or timed_out or step == args.max_steps:
+                    if requested_stop:
+                        print(f"Stop requested. Saved step {step}.", flush=True)
                     if timed_out and is_main:
                         print(f"Time limit reached at step {step}. Rerun to resume.", flush=True)
                     stop_early = True

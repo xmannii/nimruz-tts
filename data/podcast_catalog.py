@@ -82,9 +82,9 @@ def update_catalog(
         b_rows = [m for m in review_rows if m.get("length_bucket") == bucket]
         for m in b_rows[:4]:
             try:
-                rel_audio = str((batch_dir / m["audio_path"]).resolve().relative_to(cat_dir))
+                rel_audio = (batch_dir / m["audio_path"]).resolve().relative_to(cat_dir).as_posix()
             except ValueError:
-                rel_audio = str((batch_dir / m["audio_path"]).resolve())
+                rel_audio = (batch_dir / m["audio_path"]).resolve().as_posix()
             samples.append({
                 "batch": bname,
                 "id": m["id"],

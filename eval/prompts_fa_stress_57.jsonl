@@ -1,0 +1,57 @@
+{"id": "mixed_01", "category": "mixed", "text": "دیروز داشتم روی یه مدل Text-to-Speech کار می‌کردم که بعد از 500 training steps نتیجه خیلی خوبی گرفت.", "tone": "normal"}
+{"id": "mixed_02", "category": "mixed", "text": "لطفاً فایل config.json رو باز کن و مقدار learning rate رو به 0.0001 تغییر بده.", "tone": "normal"}
+{"id": "mixed_03", "category": "mixed", "text": "به نظرم User Experience خیلی مهم‌تر از تعداد Featureهای محصوله.", "tone": "normal"}
+{"id": "mixed_04", "category": "mixed", "text": "مدل رو روی RTX 3090 با PyTorch فاین‌تیون کردم، ولی CUDA Out of Memory داد.", "tone": "normal"}
+{"id": "mixed_05", "category": "mixed", "text": "امروز یه meeting با تیم داشتیم و قرار شد deadline پروژه رو تا next Friday عقب بندازیم.", "tone": "normal"}
+{"id": "mixed_06", "category": "mixed", "text": "ببین، technically این کار شدنیه، ولی از نظر performance اصلاً منطقی نیست.", "tone": "normal"}
+{"id": "numbers_01", "category": "numbers", "text": "مبلغ قابل پرداخت شما ۲٬۸۹۵٬۴۵۰ تومان است.", "tone": "normal"}
+{"id": "numbers_02", "category": "numbers", "text": "در تاریخ ۱۴۰۵/۰۹/۲۹، ساعت ۱۹:۳۰ جلسه برگزار خواهد شد.", "tone": "normal"}
+{"id": "numbers_03", "category": "numbers", "text": "قیمت این محصول از ۱۹.۹۹ دلار به ۱۴.۵۰ دلار کاهش یافته است.", "tone": "normal"}
+{"id": "numbers_04", "category": "numbers", "text": "دمای هوا منفی ۱۲.۵ درجه سانتی‌گراد است.", "tone": "normal"}
+{"id": "numbers_05", "category": "numbers", "text": "حدود ۹۹.۹۸٪ درخواست‌ها در کمتر از ۲۵۰ میلی‌ثانیه پردازش شدند.", "tone": "normal"}
+{"id": "numbers_06", "category": "numbers", "text": "پرواز شماره ۷۰۳ در ساعت ۰۳:۰۵ بامداد انجام می‌شود.", "tone": "normal"}
+{"id": "numbers_07", "category": "numbers", "text": "حاصل عبارت ۲ به توان ۱۰ برابر با ۱۰۲۴ است.", "tone": "normal"}
+{"id": "homograph_01", "category": "homograph", "text": "شیر آب را بستم، یک لیوان شیر خوردم و عکس یک شیر را تماشا کردم.", "tone": "normal"}
+{"id": "homograph_02", "category": "homograph", "text": "مرد جوان پس از سال‌ها مبارزه با بیماری مرد.", "tone": "normal"}
+{"id": "homograph_03", "category": "homograph", "text": "کرم دستم را کنار باغچه گذاشتم، همان‌جایی که یک کرم کوچک زندگی می‌کرد.", "tone": "normal"}
+{"id": "homograph_04", "category": "homograph", "text": "از شدت درد، دور کمرش را با یک شال بست و دور اتاق قدم زد.", "tone": "normal"}
+{"id": "homograph_05", "category": "homograph", "text": "سحر هنگام سحر از خواب بیدار شد.", "tone": "normal"}
+{"id": "homograph_06", "category": "homograph", "text": "ملک شخصی پادشاه در نزدیکی قصر قرار داشت.", "tone": "normal"}
+{"id": "homograph_07", "category": "homograph", "text": "علم پزشکی با علم عزاداری تفاوت دارد.", "tone": "normal"}
+{"id": "homograph_08", "category": "homograph", "text": "او مهر مادرش را با یک مهر قرمز روی کاغذ نشان داد.", "tone": "normal"}
+{"id": "ezafe_01", "category": "ezafe", "text": "رئیس جدید هیئت‌مدیره شرکت صنایع پیشرفته ایران معرفی شد.", "tone": "normal"}
+{"id": "ezafe_02", "category": "ezafe", "text": "بررسی تأثیر تغییرات اقلیمی بر اکوسیستم‌های طبیعی ضروری است.", "tone": "normal"}
+{"id": "ezafe_03", "category": "ezafe", "text": "مسئول مؤسسه تأکید کرد که ارائه رؤوس مطالب به تعویق نیفتد.", "tone": "normal"}
+{"id": "ezafe_04", "category": "ezafe", "text": "بهره‌وری زیرساخت‌های پردازش ابری بهینه‌سازی شده است.", "tone": "normal"}
+{"id": "ezafe_05", "category": "ezafe", "text": "قورباغه‌ای کوچک در گوشه‌ی غار تاریک قایم شده بود.", "tone": "normal"}
+{"id": "ezafe_06", "category": "ezafe", "text": "پژوهشگر ژاپنی درباره ویژگی‌های ژنتیکی گونه‌های نادر تحقیق می‌کرد.", "tone": "normal"}
+{"id": "emotion_01", "category": "emotion", "text": "چی؟! جدی می‌گی؟ باورم نمی‌شه!", "tone": "normal"}
+{"id": "emotion_02", "category": "emotion", "text": "نه... صبر کن... یعنی واقعاً همه‌چیز تموم شد؟", "tone": "normal"}
+{"id": "emotion_03", "category": "emotion", "text": "آفرین! می‌دونستم که از پسش برمیای!", "tone": "normal"}
+{"id": "emotion_04", "category": "emotion", "text": "چند بار باید بهت بگم که این کار رو نکنی؟!", "tone": "normal"}
+{"id": "emotion_05", "category": "emotion", "text": "کاش فقط یه بار دیگه می‌تونستم ببینمش.", "tone": "normal"}
+{"id": "emotion_06", "category": "emotion", "text": "خب... راستش نمی‌دونم از کجا شروع کنم.", "tone": "normal"}
+{"id": "emotion_07", "category": "emotion", "text": "واقعاً؟ چه جالب! بعدش چی شد؟", "tone": "normal"}
+{"id": "emotion_08", "category": "emotion", "text": "نگران نباش، همه‌چیز درست می‌شه.", "tone": "normal"}
+{"id": "colloquial_01", "category": "colloquial", "text": "داداش من بهت گفتم اینو نخر، حالا دیدی چی شد؟", "tone": "normal"}
+{"id": "colloquial_02", "category": "colloquial", "text": "نمی‌دونم چرا هرچی می‌زنم باز نمی‌شه.", "tone": "normal"}
+{"id": "colloquial_03", "category": "colloquial", "text": "آخه مگه می‌شه آدم انقدر خوش‌شانس باشه؟", "tone": "normal"}
+{"id": "colloquial_04", "category": "colloquial", "text": "بذار برم ببینم بچه‌ها چیکار می‌کنن.", "tone": "normal"}
+{"id": "colloquial_05", "category": "colloquial", "text": "یهویی دیدم گوشیم داره زنگ می‌خوره.", "tone": "normal"}
+{"id": "colloquial_06", "category": "colloquial", "text": "می‌خواستم بهت بگم ولی خب نشد دیگه.", "tone": "normal"}
+{"id": "symbols_01", "category": "symbols", "text": "برای اطلاعات بیشتر به nimruz.site مراجعه کنید.", "tone": "normal"}
+{"id": "symbols_02", "category": "symbols", "text": "ایمیل خود را به support@example.com ارسال کنید.", "tone": "normal"}
+{"id": "symbols_03", "category": "symbols", "text": "این مدل با API، GPU، CPU و RAM سازگار است.", "tone": "normal"}
+{"id": "symbols_04", "category": "symbols", "text": "هزینه اشتراک Pro برابر با $19.99/month است.", "tone": "normal"}
+{"id": "symbols_05", "category": "symbols", "text": "دستور `pip install torch` را در Terminal اجرا کنید.", "tone": "normal"}
+{"id": "symbols_06", "category": "symbols", "text": "سرعت دانلود 500 Mbps و حجم فایل 2.5 GB است.", "tone": "normal"}
+{"id": "symbols_07", "category": "symbols", "text": "عبارت x + y = 10 را در نظر بگیرید.", "tone": "normal"}
+{"id": "symbols_08", "category": "symbols", "text": "این مدل تحت مجوز Apache 2.0 منتشر شده است.", "tone": "normal"}
+{"id": "twister_01", "category": "twister", "text": "شش سیخ جیگر، سیخی شش هزار.", "tone": "normal"}
+{"id": "twister_02", "category": "twister", "text": "سه سیر سرشیر، سه شیشه شیر.", "tone": "normal"}
+{"id": "twister_03", "category": "twister", "text": "قوری گل قرمزی، قوری گل قرمزی.", "tone": "normal"}
+{"id": "twister_04", "category": "twister", "text": "لیره رو لوله، لوله رو لیره.", "tone": "normal"}
+{"id": "twister_05", "category": "twister", "text": "چایی داغه، دایی چاقه.", "tone": "normal"}
+{"id": "twister_06", "category": "twister", "text": "افسر ارشد ارتش اتریش.", "tone": "normal"}
+{"id": "long", "category": "long", "text": "صبح روز سه‌شنبه، حدود ساعت هفت و نیم، از خواب بیدار شدم و طبق معمول گوشی‌ام را برداشتم تا پیام‌هایم را بررسی کنم. انتظار اتفاق خاصی نداشتم، اما وقتی داشبورد پروژه را باز کردم، متوجه شدم که تعداد کاربران از مرز ۱۰ هزار نفر عبور کرده است. واقعاً باورم نمی‌شد! پروژه‌ای که چند ماه پیش فقط یک ایده ساده بود، حالا به محصولی تبدیل شده بود که هزاران نفر از آن استفاده می‌کردند. البته هنوز مشکلات زیادی وجود داشت؛ از Memory Leak گرفته تا Latency بالای API و هزینه‌های پردازش روی GPU. با این حال، تصمیم گرفتم به جای نگرانی، یک فنجان قهوه درست کنم، لپ‌تاپم را باز کنم و کار را ادامه بدهم. شاید موفقیت دقیقاً همین باشد؛ مجموعه‌ای از قدم‌های کوچک که در نهایت به اتفاقی بزرگ تبدیل می‌شوند.", "tone": "normal"}
+{"id": "boss_01", "category": "boss", "text": "الو؟ سلام! ببین، من امروز ساعت ۸:۴۵ یه meeting با CEO شرکت داشتم. قرار شد نسخه v2.1.3 مدل Pashmak رو با ۲۵٬۰۰۰ training steps روی NVIDIA RTX 5090 آموزش بدیم. Budgetمون حدود $1,250.50 هست و باید تا ۱۴۰۵/۱۰/۱۵ کار رو تحویل بدیم. راستی، شیر آب آشپزخونه رو ببند و وقتی برگشتی یه بطری شیر بخر. چی؟! قیمتش شده ۸۹٬۵۰۰ تومان؟! You're kidding me! خب... بی‌خیال، بعداً صحبت می‌کنیم.", "tone": "normal"}

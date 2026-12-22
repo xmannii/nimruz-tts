@@ -1,0 +1,7 @@
+# Use a CUDA PyTorch image with Python 3.11+ already installed.
+huggingface_hub==0.36.2
+tokenizers==0.22.2
+transformers==4.57.6
+scipy>=1.16.0
+safetensors>=0.5.3
+bitsandbytes>=0.45.5

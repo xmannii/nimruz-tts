@@ -1,0 +1,51 @@
+# Topic, expected phonemes of the marked span, separate raw contexts. Preference labels for loanwords.
+phrase|tekst tu espiC|برای روایت کتاب از [Text-to-Speech] کمک گرفتیم.|فرق [Text to Speech] با ضبط استودیویی چیه؟
+phrase|espiC tu tekst|این نرم‌افزار [Speech-to-Text] رو هم پشتیبانی می‌کنه؟|اول [Speech to Text] رو امتحان کنیم، بعد خلاصه‌سازی رو.
+phrase|maSin lerning|درس [Machine Learning] از هفته‌ی دیگه شروع می‌شه.|آیا برای یادگیری [machine learning] باید جبر خطی بلد باشیم؟
+phrase|dip lerning|کتاب تازه‌ای درباره‌ی [Deep Learning] به دستم رسید.|واسه پروژه‌ی آخر ترم [deep learning] رو انتخاب کردم.
+phrase|yuzer ekspiriyens|به نظرم [User Experience] فقط ظاهر برنامه نیست.|تو بخش [user experience] دو نفر استخدام کردیم.
+phrase|lerning reyt|اگه [learning rate] زیادی بالا باشه چی می‌شه؟|هنوز مقدار [Learning Rate] رو تغییر ندادم.
+phrase|batC sAyz|برای این کارت [batch size] رو چند بذارم؟|وقتی [Batch Size] دو برابر شد، حافظه پر شد.
+phrase|Aut Av memori|باز هم خطای [Out of Memory] گرفتم.|با کوچک‌تر کردن ورودی مشکل [out of memory] حل شد.
+phrase|open sors|این ابزار [open source] رو یکی از بچه‌ها معرفی کرد.|میشه درباره‌ی مجوزهای [Open Source] بیشتر توضیح بدی؟
+phrase|fAyn tiuning|هزینه‌ی [fine-tuning] به تعداد نمونه‌ها بستگی داره.|نتیجه‌ی [Fine Tuning] روی صدای دوم بهتر بود.
+phrase|freym reyt|وقتی [frame rate] کم می‌شه، تصویر می‌پره.|عدد کنار [Frame Rate] رو برام بخون.
+phrase|nekst frAydey|تقویم رو نگاه کن، نوشته [next Friday].|روی بلیت به‌جای تاریخ فقط [Next Friday] چاپ شده.
+phrase|ril tAym|می‌خوایم صدا به شکل [real-time] پخش بشه.|برای تدوین [real time] این سیستم جواب می‌ده؟
+brand|hAging feys|این مدل رو از [Hugging Face] گرفتم.|هنوز آپلود روی [HuggingFace] تموم نشده؟
+brand|githAb|نسخه‌ی اول رو توی [GitHub] گذاشتیم.|لینک [github] رو توی توضیحات ببین.
+brand|pAytorC|امروز با [PyTorch] یه آزمایش کوچیک انجام دادم.|چرا [pytorch] روی این دستگاه نصب نمی‌شه؟
+brand|pAyton|گزارش رو با [Python] تولید کردیم.|بلدی با [python] نمودار رسم کنی؟
+brand|kagel|در [Kaggle] دو تا دفترچه باز دارم.|آخرین بار کی وارد [kaggle] شدی؟
+brand|envidiyA|این کارت رو شرکت [NVIDIA] ساخته.|به نظرت درایور [Nvidia] به‌روزه؟
+brand|kudA|آیا [CUDA] روی این سیستم فعاله؟|نسخه‌ی [cuda] رو از کجا ببینم؟
+brand|dAker|این سرویس داخل [Docker] اجرا می‌شه.|من هنوز [docker] رو نصب نکردم.
+brand|mak o es|این برنامه روی [macOS] اجرا می‌شه؟|برای [MacOS] یه نسخه‌ی جدا منتشر کردیم.
+brand|Ay o es|مشکل پخش صدا در [iOS] برطرف شد.|عکس روی [iOS] واضح‌تره یا اندروید؟
+brand|androyd|هنوز برای [Android] نسخه‌ی پایدار نداریم.|می‌تونم این فایل رو روی [android] باز کنم؟
+brand|linuks|روی [Linux] همه‌چیز درست کار کرد.|تازه دارم با [linux] آشنا می‌شم.
+brand|vindoz|نسخه‌ی مناسب [Windows] رو انتخاب کن.|این خطا رو فقط روی [windows] دیدم.
+brand|fast ey pi Ay|برای سرویس داخلی از [FastAPI] استفاده کردیم.|آموزش [FastAPI] از فردا شروع می‌شه.
+brand|telegrAm|فایل نهایی رو توی [Telegram] فرستادم.|امروز [telegram] رو باز نکردم.
+brand|yutyub|این مصاحبه رو توی [YouTube] دیدم.|امکان پخش مستقیم از [youtube] وجود داره؟
+brand|vAtsap|عکس رو توی [WhatsApp] برام بفرست.|تماس از طریق [WhatsApp] برقرار شد.
+brand|nimruz|این صدای جدید رو تیم [Nimruz] ساخته.|جلسه‌ی معرفی [Nimruz] کجا برگزار می‌شه؟
+brand|paSmak|یه جمله‌ی تازه برای [Pashmak] دارم.|این‌بار [Pashmak] آخر متن رو آروم خوند.
+brand|kArAmel|صدا رو با نسخه‌ی اصلی [Caramel] مقایسه کن.|اسم این مدل رو گذاشتن [Caramel].
+acronym|ti ti es|حدود دو ساله روی [TTS] کار می‌کنم.|این سرویس علاوه بر ترجمه، [TTS] هم داره.
+acronym|es ti ti|قسمت [STT] الان فعاله؟|ما متن جلسه رو به کمک [STT] نوشتیم.
+acronym|ey es Ar|دقت [ASR] رو روی صدای خیابون سنجیدیم.|کدوم لهجه برای [ASR] سخت‌تر بود؟
+acronym|em el iks|توی این آزمایش از [MLX] استفاده کردیم.|نسخه‌ی سازگار با [MLX] موجوده؟
+acronym|ey Ay|این پادکست در مورد [AI] بود.|به نظرت استفاده از [AI] توی آموزش چه فایده‌ای داره؟
+acronym|el el em|این بخش به [LLM] وابسته نیست.|اندازه‌ی [LLM] روی زمان پاسخ اثر داره؟
+acronym|yu iks|طراح [UX] فردا به گروه اضافه می‌شه.|کارگاه [UX] توی کدوم اتاقه؟
+acronym|es kiyu el|برای گزارش فروش یه پرس‌وجوی [SQL] نوشتم.|کلاس [SQL] امروز تشکیل نمی‌شه.
+acronym|si es vi|این جدول رو با فرمت [CSV] ذخیره کن.|مشکل از جداکننده‌ی ستون‌ها در [CSV] بود.
+acronym|eyC ti em el|این سند با [HTML] نوشته شده.|توی دوره‌ی طراحی وب از [HTML] شروع کردیم.
+acronym|si es es|رنگ متن از طریق [CSS] تغییر می‌کنه.|فایل [CSS] چرا بارگذاری نشد؟
+acronym|vi ram|هنوز نصف [VRAM] خالیه.|موقع اجرا چقدر [VRAM] مصرف می‌شه؟
+acronym|ji pi es|توی تونل [GPS] قطع شد.|برای تعیین مسیر دسترسی به [GPS] لازمه.
+acronym|yu es bi|کابل [USB] رو از روی میز بردار.|این میکروفن از طریق [USB] وصل می‌شه.
+acronym|pi en ji|عکس بدون پس‌زمینه رو با فرمت [PNG] فرستادم.|از بین این دو تصویر، [PNG] رو نگه دار.
+acronym|em pi tri|نسخه‌ی [MP3] حجم کمتری داره.|فقط [mp3] رو برای گروه بفرست.
+acronym|veyv|لطفاً صدا رو با فرمت [WAV] تحویل بده.|نمونه‌ی اصلی [wav] هم هست؟

@@ -218,7 +218,8 @@ class TTSService:
         pauses_ms: List[int] = []
         prev_text: Optional[str] = None
         prev_patches: Optional[np.ndarray] = None
-        use_cont = len(chunks) > 1 and hasattr(self.backend, "synthesize_with_patches")
+        use_cont = (self.settings.enable_continuation and len(chunks) > 1
+                    and hasattr(self.backend, "synthesize_with_patches"))
         for idx, (meta, chunk_text) in enumerate(chunks):
             wav, patches = self._synthesize_chunk_guarded(
                 raw_text=meta.text,

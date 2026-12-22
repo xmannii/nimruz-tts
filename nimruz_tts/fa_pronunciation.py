@@ -119,15 +119,36 @@ REPAIRS = {
     ("گیگابیت", "gigAbiyyat"): "gigAbit", ("گیگابیت", "gigAbiyat"): "gigAbit",
     ("کیلوبیت", "kilobiyyat"): "kilobit", ("کیلوبیت", "kilobiyat"): "kilobit",
     ("گیگابایت", "gigabAyt"): "gigAbAyt", ("مگابایت", "megabAyt"): "megAbAyt",
+    # R8 G2P-v4 authored diagnostic high-precision repairs
+    ("کنار", "kenAreye"): "kenAre",
+    ("پنجره", "panjare"): "panjere", ("پنجره", "panjareye"): "panjereye",
+    ("سطح", "sateh"): "sath", ("سطح", "satehe"): "sathe",
+    ("تغییر", "taqir"): "taqyir", ("تغییر", "taqire"): "taqyire",
+    ("می‌رسیم", "mirasim"): "miresim",
+    ("آقاهه", "AqAheye"): "AqAhe",
+    ("سنت", "sennet"): "sonnat", ("سنت", "sennete"): "sonnate",
+    ("درجه‌ی", "daraje"): "darajeye", ("درجهٔ", "daraje"): "darajeye",
 }
 
 
 _DAH_AFTER = {
     "دقیقه", "ثانیه", "ساعت", "درصد", "هزار", "میلیون", "میلیارد",
     "تومان", "ریال", "دلار", "یورو", "نفر", "روز", "ماه", "سال",
-    "درجه", "کیلومتر", "متر", "سانتی‌متر", "کیلو", "کیلوگرم", "گرم",
+    "درجه", "درجه‌ی", "کیلومتر", "متر", "سانتی‌متر", "کیلو", "کیلوگرم", "گرم",
     "برابر", "تای", "تا", "عدد", "بار", "مرتبه", "صفحه", "فصل", "طبقه", "و",
 }
+_NOH_AFTER = _DAH_AFTER | {
+    "پله", "ساله", "کلاس", "کتاب", "بخش", "قسمت", "مرحله", "امتیاز",
+    "نمره", "مورد", "قطعه", "واحد", "شعبه", "جلد", "نوبت", "دور", "ممیز",
+    "سنت", "پوند", "گیگابایت", "مگابایت", "ترابایت", "میلی‌ثانیه",
+}
+_PERSIAN_NUM_WORDS = frozenset({
+    "صفر", "یک", "یه", "دو", "سه", "چهار", "پنج", "شش", "هفت", "هشت", "نه",
+    "ده", "یازده", "دوازده", "سیزده", "چهارده", "پانزده", "شانزده", "هفده",
+    "هجده", "نوزده", "بیست", "سی", "چهل", "پنجاه", "شصت", "هفتاد", "هشتاد",
+    "نود", "صد", "دویست", "سیصد", "چهارصد", "پانصد", "ششصد", "هفتصد", "هشتصد",
+    "نهصد", "هزار", "میلیون", "میلیارد", "تریلیون", "منفی", "ممیز", "چند", "نیم",
+})
 _HES_AFTER = {
     "می‌کنم", "میکنم", "می‌کنی", "میکنی", "می‌کنه", "میکنه",
     "می‌کنیم", "میکنیم", "می‌کنند", "میکنند", "کردم", "کردی", "کرد",
@@ -137,19 +158,29 @@ _DORE_AFTER = {
     "هم", "اتاق", "میز", "شهر", "خانه", "خونه", "ساختمان", "زمین", "میدان",
     "باغ", "پارک", "حیاط", "کمرش", "کمرم", "گردنش", "گردنم", "سرش", "سرم",
     "ماشین", "آتش", "آتیش", "درخت", "حوض", "استخر", "دریاچه", "دنیا", "جهان",
+    "مسابقه", "اول", "دوم", "سوم", "چهارم", "پنجم", "نهایی", "بعدی", "موتور",
+}
+_DOR_AFTER = {
+    "زد", "زدم", "زدیم", "زدند", "چرخید", "چرخیدم", "چرخاندم", "چرخاند",
+    "چرخاندیم", "چرخاندند", "بچرخان", "بچرخانید", "بزن", "بزنیم", "رفت",
 }
 _ALAM_AFTER = {
     "عزاداری", "محرم", "تکیه", "هیات", "هیئت", "دسته", "حسین", "سیاه", "میدان",
 }
 _SIR_UNIT_BEFORE = {
-    "یک", "یه", "دو", "سه", "چهار", "پنج", "شش", "هفت", "هشت", "نه", "ده", "نیم", "چند",
+    "یک", "یه", "دو", "سه", "چهار", "پنج", "شش", "هفت", "هشت", "نه", "ده", "نیم", "چند", "حبه",
 }
+
+
+def _has_any(word_set: set[str], cues: set[str]) -> bool:
+    return bool(word_set & cues)
 
 
 def contextual(words, i, phone):
     w = words[i]
     after = words[i+1] if i + 1 < len(words) else ""
     before = words[i-1] if i else ""
+    wset = set(words)
     # Systematic double-Ezafe collapse: Negara occasionally emits trailing `-yeye`
     # on words ending in vowel + optional ی/ٔ (e.g. گرمایِ -> garmAyeye, درباره -> darbAreyeye).
     if phone.endswith("yeye") and len(phone) > 5 and w.rstrip("ِٔ").endswith(("ا", "ه", "و", "ی")):
@@ -157,6 +188,18 @@ def contextual(words, i, phone):
     # Indefinite `-ه‌ای` ending (قورباغه‌ای -> qurbAqeyi, not collapsed qurbAqei)
     if w.endswith("ه‌ای") and phone.endswith("ei") and len(phone) > 3:
         phone = phone[:-2] + "eyi"
+    # Temperature degree always takes Ezafe before scale (`درجه‌ی سانتی‌گراد`)
+    if w in {"درجه", "درجه‌ی", "درجهٔ"} and after in {"سانتی‌گراد", "فارنهایت", "کلوین"}:
+        return "darajeye"
+    # IPv4 / version dot separator never takes Ezafe (`صد و نود و دو نقطه صد و شصت و هشت`)
+    if w == "نقطه" and (before in _PERSIAN_NUM_WORDS or after in _PERSIAN_NUM_WORDS):
+        return "noqte"
+    # Negative sign before a numeric value never takes Ezafe (`منفی چهار ممیز پنج`)
+    if w == "منفی" and after in _PERSIAN_NUM_WORDS:
+        return "manfi"
+    if (w == "اتاق" and before == "دمای" and after in {"منفی", "مثبت"}
+            and i + 2 < len(words) and words[i + 2] in _PERSIAN_NUM_WORDS):
+        return "otAq"
     if w.endswith("ِ") and w[:-1] in VOCALIZED:
         base = VOCALIZED[w[:-1]]
         return base + ("ye" if base[-1] in "eAiu" else "e")
@@ -175,10 +218,116 @@ def contextual(words, i, phone):
     if w in {"دور", "دورِ"}:
         if after in _DORE_AFTER and phone in {"dure", "dur", "doreye"}:
             return "dore"
+        if (before in _PERSIAN_NUM_WORDS or after in _DOR_AFTER) and phone in {"dur", "dure"}:
+            return "dor"
         if w == "دورِ" and phone in {"doreye", "dure"}:
             return "dore"
-    if w == "سیر" and before in _SIR_UNIT_BEFORE and phone in {"seyr", "seyre"}:
-        return "sire" if phone == "seyre" else "sir"
+    if w == "سیر":
+        if (before in _SIR_UNIT_BEFORE or _has_any(wset, {
+            "حبه", "غذا", "پیاز", "آشپزی", "ترشی", "طعم", "خورد", "خوردم", "خوردیم",
+            "شکم", "شدم", "شدیم", "نشد", "نشدم", "گرسنه", "ناهار", "شام", "صبحانه", "سس", "ماست",
+        })) and phone in {"seyr", "seyre"}:
+            return "sire" if phone == "seyre" else "sir"
+        if _has_any(wset, {
+            "تاریخی", "تحول", "تکامل", "صعودی", "نزولی", "رویدادها", "حوادث", "داستان", "فرآیند", "فرایند", "تغییرات",
+        }) and phone in {"sir", "sire"}:
+            return "seyre" if phone == "sire" or after else "seyr"
+    if w == "سنت":
+        if before in _PERSIAN_NUM_WORDS or _has_any(wset, {"دلار", "یورو", "هزینه", "قیمت", "تخفیف", "پرداخت"}):
+            return "sent"
+        if phone in {"sent", "sennet", "sont", "sente", "sennete"}:
+            return "sonnate" if phone.endswith("e") else "sonnat"
+    if w == "ببر" and phone == "bebar":
+        if before in {"یک", "یه", "دو", "سه", "چهار", "پنج", "این", "آن", "اون", "چند", "صدای", "عکس", "تصویر", "شکار"} or _has_any(wset, {
+            "باغ", "وحش", "باغ‌وحش", "جنگل", "شیر", "پلنگ", "قفس", "حیوان", "حیوانات", "گربه‌سان",
+        }):
+            return "babr"
+    if w == "مهر":
+        has_ez = phone.endswith("e")
+        if _has_any(wset, {
+            "امضا", "تایید", "تأیید", "اداری", "رسمی", "برگه", "نامه", "سند", "کاغذ", "دفتر",
+            "شرکت", "پاکت", "بدون", "بزن", "زد", "زدند", "خورد", "نماز", "تربت", "سجده",
+            "اعتبار", "گذرنامه", "پاسپورت", "محضر", "ثبت", "دادگاه",
+        }) and phone in {"mehr", "mehre"}:
+            return "mohre" if has_ez else "mohr"
+        if _has_any(wset, {"ماه", "پاییز", "فصل", "محبت", "عشق", "دوستی", "مهربانی", "آبان", "شهریور"}) and phone in {"mohr", "mohre"}:
+            return "mehre" if has_ez else "mehr"
+    if w == "پر":
+        is_feather = before in {"یک", "یه", "دو", "سه", "چند"} or (
+            after != "از" and _has_any(wset, {
+                "بال", "کبوتر", "پرنده", "مرغ", "عقاب", "طاووس", "گنجشک", "کلاغ", "اردک", "غاز", "بالش", "قلم",
+            })
+        )
+        if is_feather and phone in {"por", "pore"}:
+            return "pare" if phone == "pore" else "par"
+    if w == "کرم":
+        if _has_any(wset, {"سیب", "میوه", "خاکی", "ابریشم", "آرد", "باغ", "خاک", "درخت", "برگ", "گیاه", "چوب", "سبزی", "حشره"}):
+            return "kerme" if phone.endswith("e") else "kerm"
+        if _has_any(wset, {"پوست", "دست", "صورت", "ضدآفتاب", "مرطوب‌کننده", "آرایشی", "داروخانه", "کیک", "شیرینی", "خامه", "کارامل", "وانیل"}):
+            return "kereme" if phone.endswith("e") else "kerem"
+        if _has_any(wset, {"بخشش", "جوانمردی", "لطف", "مروت", "سخاوت", "بزرگواری", "می‌شناختند"}):
+            return "karame" if phone.endswith("e") else "karam"
+    if w == "کره":
+        if after in {"زمین", "شمالی", "جنوبی", "مریخ", "ماه"} or _has_any(wset, {
+            "زمین", "شمالی", "جنوبی", "جغرافیا", "نقشه", "سیاره", "فضا", "توپ", "مدور", "هندسه", "شعاع", "قطر", "مریخ", "سئول",
+        }):
+            return "koreye" if phone.endswith("ye") or after in {"زمین", "شمالی", "جنوبی", "مریخ", "ماه"} else "kore"
+        if after in {"بادام", "بادام‌زمینی", "حیوانی", "گیاهی", "محلی", "تازه"} or _has_any(wset, {
+            "نان", "نون", "پنیر", "عسل", "مربا", "صبحانه", "صبحونه", "شیر", "ماست", "خامه", "روغن",
+            "تفت", "ذوب", "کیک", "شیرینی", "سوپرمارکت", "لبنیات", "خرید", "خریدم", "خریده", "یخچال", "پخت", "خوشمزه",
+        }):
+            return "kareye" if phone.endswith("ye") or after in {"بادام", "بادام‌زمینی", "حیوانی", "گیاهی", "محلی", "تازه"} else "kare"
+    if w == "کلیه":
+        if _has_any(wset, {"پزشک", "دکتر", "بیمار", "بیمارستان", "سنگ", "درد", "پیوند", "دیالیز", "سالم", "عمل", "جراحی", "آزمایش", "بدن"}) or (i >= 2 and words[i-2:i] == ["هر", "دو"]):
+            return "kolyeye" if phone.endswith("ye") and after not in {"سالم", "را", "رو", "ها", "است", "بود", "هستند"} else "kolye"
+        if after.endswith(("ها", "‌ها")) or after in {"امور", "افراد", "اعضا", "اسناد", "مدارک", "خدمات", "موارد", "دانشجویان", "کاربران", "کارکنان", "شرکت‌کنندگان", "مراحل", "مسافران", "تجهیزات"}:
+            return "kolliyeye"
+    if w == "سر" and _has_any(wset, {"فاش", "اسرار", "راز", "مگو", "بماند", "بمونه", "پنهان", "مخفی", "محرمانه"}) and phone in {"sar", "sare"}:
+        return "ser" if after in {"بین", "را", "رو", "است", "بود", "بماند", "بمونه", "فاش"} or not after else "serre"
+    if w == "سم" and (after in {"اسب", "الاغ", "قاطر", "گاو", "آهو", "گوزن", "حیوان", "چهارپا"} or before == "صدای") and phone in {"sam", "same", "samme"}:
+        return "somme" if after else "som"
+    if w == "سحر":
+        if _has_any(wset, {"جادو", "جادوگر", "طلسم", "افسون", "شعبده", "تبدیل", "خرافات"}) and phone in {"sahar", "sahare"}:
+            return "sehre" if phone.endswith("e") else "sehr"
+        if _has_any(wset, {"اذان", "بامداد", "رمضان", "سحری", "خروس", "سپیده", "طلوع", "بیدار", "صبح", "نماز"}) and phone in {"sehr", "sehre"}:
+            return "sahare" if phone.endswith("e") else "sahar"
+    if w == "دین":
+        if _has_any(wset, {"پیروان", "اسلام", "مسیحیت", "یهود", "زرتشت", "مذهب", "اعتقاد", "باور", "ایمان", "خدا", "پیامبر", "مقدس", "الهی", "ادیان", "آیین"}) and phone in {"deyn", "deyne"}:
+            return "din" if after in {"پیروان", "را", "رو", "است", "بود"} or not after else "dine"
+        if _has_any(wset, {"ادا", "ادای", "پرداخت", "گردن", "بدهی", "قرض", "وطن", "بدهکار"}) and phone in {"din", "dine"}:
+            return "deyne" if phone.endswith("e") else "deyn"
+    if w == "ملک":
+        if _has_any(wset, {"آسمان", "فرشته", "افسانه", "بهشت", "بال", "وحی", "جبرئیل"}) and phone in {"melk", "melke"}:
+            return "malake" if phone.endswith("e") else "malak"
+        if _has_any(wset, {"خانه", "زمین", "مسکن", "آپارتمان", "سند", "خرید", "فروش", "اجاره", "مشاور", "املاک", "تخلیه"}) and phone in {"malak", "malake", "malek", "maleke"}:
+            return "melke" if phone.endswith("e") else "melk"
+    if w == "عالم" and before in {"یک", "یه", "آن", "اون", "این", "چند"} and _has_any(wset, {"کتاب", "نوشت", "درس", "دانش", "شاگرد", "حوزه", "سخنرانی", "تألیف", "تالیف", "فقیه"}):
+        return "Alem"
+    if w == "حسن" and before in {"مهم‌ترین", "بزرگ‌ترین", "بهترین", "اصلی‌ترین", "تنها", "یک", "یه", "این", "چه", "دارای"} and after in {"این", "آن", "اون", "روش", "کار", "طرح", "برنامه", "سیستم", "مدل", "نیت", "خلق", "سابقه", "تفاهم", "شهرت"}:
+        return "hosne"
+    if w == "حکم" and _has_any(wset, {"اختلاف", "داور", "میانجی", "طرفین", "قضاوت", "انتخاب"}) and phone in {"hokm", "hokme"}:
+        return "hakam"
+    if w == "پست" and (before in {"چقدر", "خیلی", "بسیار", "آدم", "فرد", "انسان", "رفتار", "فطرت", "ذات"} or after in {"و", "فرومایه", "رذل"}) and not _has_any(wset, {
+        "اداره", "نامه", "بسته", "کد", "پستی", "اینستاگرام", "تلگرام", "ارسال", "فرستاد", "منتشر", "گذاشت", "برق", "نگهبانی",
+    }) and phone == "post":
+        return "past"
+    if w == "مردم" and not after and _has_any(wset, {"خنده", "گرسنگی", "ترس", "گرما", "سرما", "خستگی", "عصبانیت", "تعجب", "شدت"}) and phone == "mardom":
+        return "mordam"
+    if w == "کشت":
+        if _has_any(wset, {"گندم", "برنج", "زعفران", "کشاورزی", "محصول", "مزرعه", "پاییزه", "بهاره", "دیم", "آبی", "گلخانه", "دانه", "بذر", "برداشت"}) and phone in {"koSt", "koSte"}:
+            return "keSte" if phone.endswith("e") else "keSt"
+        if _has_any(wset, {"قاتل", "مقتول", "تفنگ", "چاقو", "دشمن", "شکارچی", "مار", "پشه", "حشره"}) and phone in {"keSt", "keSte"}:
+            return "koSt"
+    if w == "شکر":
+        if _has_any(wset, {"خدا", "خداوند", "خدایا", "نعمت", "سلامتی", "سپاس", "حمد", "گزار", "بجا", "به‌جا"}) and phone in {"Sekar", "Sekare"}:
+            return "Sokre" if phone.endswith("e") else "Sokr"
+        if _has_any(wset, {"چای", "شیرینی", "کیک", "قهوه", "قاشق", "گرم", "کیلو", "نمک", "آرد", "روغن", "شیرین", "تلخ", "حل", "بریز"}) and phone in {"Sokr", "Sokre"}:
+            return "Sekare" if phone.endswith("e") else "Sekar"
+    if w == "خرد":
+        if _has_any(wset, {"دانش", "عقل", "اندیشه", "فلسفه", "حکمت", "بشر", "انسانی", "جمعی", "فردوسی", "شاهنامه"}) and phone in {"xord", "xorde"}:
+            return "xerade" if phone.endswith("e") else "xerad"
+        if _has_any(wset, {"پیاز", "گوجه", "سبزی", "سیر", "سیب‌زمینی", "گوشت", "شیشه", "سنگ", "پول", "سکه", "ریز"}) and phone in {"xerad", "xerade"}:
+            return "xorde" if phone.endswith("e") else "xord"
     if w == "داداش" and i == 0 and phone == "dAdASe" and after == "من":
         after2 = words[i + 2] if i + 2 < len(words) else ""
         if after2 in {"بهت", "که", "خودم", "دارم", "می‌گم", "میگم", "برات", "تورو", "واقعاً", "اصلاً"}:
@@ -202,24 +351,29 @@ def contextual(words, i, phone):
         return "sefr"
     if w == "نه" and before in {"شماره", "عدد", "صفحه", "ساعت", "طبقه", "فصل"} and phone == "na":
         return "noh"
-    if w == "نه" and after in {"درصد", "هزار", "میلیون", "میلیارد", "ممیز", "تومان", "ریال"}:
+    if w == "نه" and after in _NOH_AFTER and phone == "na":
         return "noh"
-    if w == "علم" and ((i >= 2 and words[i-2:i] == ["پرچم", "و"]) or after in _ALAM_AFTER):
+    if w == "علم" and ((i >= 2 and words[i-2:i] == ["پرچم", "و"]) or after in _ALAM_AFTER or (_has_any(wset, {"مراسم", "عزاداری", "محرم", "عاشورا", "تاسوعا", "تکیه", "حسینیه"}) and _has_any(wset, {"بلند", "برداشتند", "کردند"}))):
         return "alame" if after in _ALAM_AFTER else "alam"
-    if w == "کره" and after in {"زمین", "شمالی", "جنوبی", "مریخ", "ماه"}:
-        return "koreye"
-    if w == "کره" and after in {"بادام", "بادام‌زمینی", "حیوانی", "گیاهی", "محلی", "تازه"}:
-        return "kareye"
     if w == "گل" and words[i+1:i+3] == ["و", "لای"]:
         return "gel"
     if w == "گل" and after in {"رز", "لاله", "سرخ", "نرگس", "یاس"}:
         return "gole"
-    if w == "کی" and phone == "ki" and after in {
-        "میاد", "می‌آد", "میای", "می‌آی", "بیای", "بیاد", "میره", "می‌ره", "می‌رسی", "میرسی",
-        "شروع", "تموم", "تمام", "برمی‌گردی", "برمیگردی", "برگشتی", "آماده", "باز", "بسته",
-    }:
-        return "key"
-    if w == "مرد" and before in {"دیروز", "ناگهان", "دیشب"} and not after:
+    if w == "کی":
+        if phone == "ki" and after in {
+            "میاد", "می‌آد", "میای", "می‌آی", "بیای", "بیاد", "میره", "می‌ره", "می‌رسی", "میرسی",
+            "شروع", "تموم", "تمام", "برمی‌گردی", "برمیگردی", "برگشتی", "آماده", "باز", "بسته",
+        }:
+            return "key"
+        if phone == "key" and before in {"گفتی", "می‌دونی", "میدونی", "دیدی", "فهمیدی", "نمی‌دونم", "نمیدونم"} and after in {
+            "پشت", "توی", "تو", "اونجا", "اینجا", "زنگ", "در", "درب", "خونه", "اتاق", "بود", "هست",
+            "اومد", "آمد", "رفت", "گفت", "کرد", "زد", "نوشت",
+        }:
+            return "ki"
+    if w == "مرد" and not after and (
+        before in {"دیروز", "ناگهان", "دیشب", "پارسال", "تنگ"}
+        or _has_any(wset, {"ماهی", "تنگ", "آکواریوم", "بیماری", "تصادف", "گرسنگی", "تشنگی", "سکته", "آخرین"})
+    ):
         return "mord"
     return VERBS.get(w, REPAIRS.get((w, phone), phone))
 
