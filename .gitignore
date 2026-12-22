@@ -10,3 +10,4 @@ outputs/
 *.safetensors
 *.pth
 .DS_Store
+podcast-data/

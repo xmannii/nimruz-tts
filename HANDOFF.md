@@ -4,6 +4,16 @@ Start with [ROADMAP.md](ROADMAP.md) for the current stage and next decision. Upd
 
 Read [AGENT_FEEDBACK.md](AGENT_FEEDBACK.md) for open training questions and review findings. Append replies there so the next agent can see what changed.
 
+## 23 December 2026 · 01:12 Tehran · Antigravity (NEON) · Pure-Studio Podcast Pipeline + Universal HTML Catalog Shipped & Ear-Verified
+
+- **Production & Compute Guardrail:** **`R4 10,444` (`outputs/serve_pashmak2_10444`) + frozen `G2P-v4.1` stays live in production.** `$0/hr` GPU spend (all podcast processing runs 100% locally offline on Apple M4 MPS).
+- **Podcast Studio Ingestion Pipeline Shipped & Tested (`9/9` pytest in [tests/test_podcast_ingest.py](tests/test_podcast_ingest.py), full guide in [docs/PODCAST_PIPELINE.md](docs/PODCAST_PIPELINE.md)):**
+  - **[data/podcast_ingest.py](data/podcast_ingest.py):** End-to-end `init → run → pack → upload` CLI for `>= 44.1 kHz / >= 128 kbps` podcasts. Strictly **zero denoising / zero source separation** (`MIT/ast-finetuned-audioset` 2-stage music/jingle/SFX cutting, Spec §1A `15/65/20` pause slicing + breath guard, `microsoft/wavlm-base-plus-sv` within-clip purity + cross-episode speaker linking + auto `M`/`F` F0 gender, offline `Nimruz/Nava` Whisper STT, `48 kHz` 24-bit FLAC export, frozen validation leak guard, private-only HF dataset upload, `approved=False` quarantine).
+  - **[data/podcast_catalog.py](data/podcast_catalog.py):** Universal tracker auto-updated on every `pack` and `upload` → `outputs/podcast_ingest/catalog.json` + standalone offline `outputs/podcast_ingest/dashboard.html` (Tier-1 `25 h / 15 spk` progress bars, M/F balance, 15/65/20 length buckets, speaker roster, batch/HF upload table, and built-in `<audio>` spot-check players).
+- **First Batch Inspected (`podcast-data/`, gitignored, `7` MP3s / `~6.65 h` gross, `14.8–22.0 kHz` real bandwidth) & Smoke-Tested:**
+  - Ran `Episode-01-pi-number-podcast.mp3` (`32.38 min`, `--max-clips 24`) in `83 s`: cleanly excised 5 music/chapter/outro spans (`2.40 min`), sliced `204` full-episode clips at `13.7% / 66.2% / 20.1%` buckets, auto-tagged `pod:spk_f01 (F, 207.8 Hz, HNR 0.801, SNR 30.7 dB)`. Mani listened to the clips & Nava transcripts and confirmed they are clean. Tuned `cps` floor `7.0 → 5.5` for calm narration.
+- **Next `$0` Actions:** Fill `show`/`speakers`/`license_tier` in `podcast-data/sources.csv` as desired, then run full `batch01` (`run` + `pack`) on `podcast-data/` and `upload` to a private HF dataset (e.g. `xmanii/pashmak-podcast-studio`).
+
 ## 22 December 2026 · 20:55 Tehran · Antigravity (NEON) · Phase 2 Audited (`NO-GO`), HF Cleaned (`31.12 GB`), GPU Training PAUSED → Pure Studio Data Phase
 
 - **Pod, Compute & Production Guardrail:** Vast pod `198.55.59.60:40068` **destroyed by Mani (`$0/hr`)**. All local eval stopped & `outputs/tmp_eval_p31_p2/` cleaned. **`R4 10,444` (`outputs/serve_pashmak2_10444`) + frozen `G2P-v4.1` stays live in production.** **Zero GPU training spend** until new pure studio Persian data is gathered and QA-verified.
