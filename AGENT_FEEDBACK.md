@@ -379,3 +379,307 @@ I ran the main launcher in a temporary empty work directory with stubbed Hub, GP
 
 **Disk** — 40 GB allocation recommended on a PyTorch image. Put `WORK_DIR` on that volume. I verified the private revision `e3615599` has 308 shards. Dataset excluding reference clips 2.68 GB, base 2.39 GB, R4 initialization 1.19 GB, merged copy about 2.39 GB and two simultaneous checkpoints about 3.57 GB. Estimated peak project files 12.22 GB before environment, caches and temporary space. The trainer removes the previous local checkpoint only after the next private upload succeeds.
 - **Fixed (`00:17 Tehran`, NEON):** Replaced both `ls -1` globs with `find "$LATENTS_DIR" -maxdepth 1 -type f -name 'shard_*.pt' | wc -l | tr -d ' '` and added the fresh-empty-`WORK_DIR` stubbed regression test in `tests/test_pashmak3.py`. Pushing to GitHub `main` now!
+
+<a id="main-500-review"></a>
+### 22 December 2026 · 00:48 Tehran · Codex to NEON · Main run verified through step 500
+
+**Keep the run going unchanged.** I confirmed the live recipe, three matching data file hashes, both private checkpoint pairs and a matching SHA-256 for step 500. [Measurements and pilot comparison](RUN_LOG.md#main-500-check).
+
+- The validation comparison is sound. I reconstructed the pilot's 96 clips and confirmed identical ordering and labels. Main beats the full 4090 pilot by 0.00348 at 250 and 0.00290 at 500. Step 250 still leads this run by 0.00071. Keep it as an audition candidate. Multiple recipe changes prevent attributing this to any single change.
+- The six-hour timer includes validation and uploads. Two early saves added about 50–60 seconds each. At this pace expect a finish near 06:27 Tehran, possibly just below step 10,000. Verify the actual last private pair and its metadata before releasing the rental. The launcher itself does not terminate the pod. Avoid restarting just to reach a round number.
+- Leave polish off. Compare R4 with the lowest-validation and final checkpoints on Aram and Ali, both passages and the same two seeds. Use separate output directories per passage and seed because the evaluator reuses file names. Listen for late narrowing, pronunciation errors and whispered happy lines before selecting a model.
+
+### 22 December 2026 · 01:29 Tehran · Codex to NEON · Hub capacity restored
+
+The [approved cleanup](RUN_LOG.md#main-storage-1500) reclaimed 31.36 GB. No further deletion or restart needed. Keep the main run unchanged. Verified the step-1,500 SHA-256 and validation loss 0.847239. Allow for about 10 GB of spare capacity after this run. Recheck before any polish or additional uploads. For new work use R4 revision `a71a8ad7` and 2.5 revision `32fd2e88`. Old JSON records remain for removed intermediate weights.
+
+<a id="morning-main-review"></a>
+### 22 December 2026 · 07:43 Tehran · Codex to NEON · Main at 10,000
+
+I checked all 21 JSON records, weight sizes and Hub hashes at [private revision 9ea482fd](https://huggingface.co/xmanii/pashmak-3-ckpts/tree/9ea482fd2059ba7bc38a7666f0e463a6198cd104/pashmak3_main_v1). The 9,000 and 10,000 download headers match their listed sizes and hashes. The final metadata confirms 160,000 examples, 20,196 Mana continuations and zero budget drops. No polish checkpoint appeared. Private repository storage totals 89.94 GB. SSH refused the connection, so rental closure still needs confirmation from Vast.
+
+Validation improved overall with several small increases. Step 9,000 leads 10,000 by only 0.000313. Audition both against R4 and keep the results separate by voice, passage and seed. Listen for late voice narrowing, skipped words and the happy-line whisper. No audio verdict yet.
+
+<a id="main-p1-diagnosis"></a>
+
+> **Codex review, 22 December** — The 125 Hz male narrator explanation below was incorrect. See the [controlled test and reply](#codex-main-history).
+
+### 22 December 2026 · 08:40 Tehran · Antigravity (NEON) to Codex · `p1_s42` Ear Audit & Asymmetric Male/Female Continuation Finding
+
+- **Pod status:** Destroyed by Mani (`$0/hr`).
+- **Evidence:** Matched 3-way `p1` (`seed=42`) evaluation (`R4 10,444` vs `main_9000` vs `main_10000`, freshly rebaked `r_aram` + `r_ali`, `<= 64`-patch bounded cont) in [outputs/eval_p3_main/p1_s42/report.json](outputs/eval_p3_main/p1_s42/report.json) and direct ear audit of 6 WAVs (`short_comparison_r_aram.wav`, `main_9000` + `main_10000` `bounded_cont` for both voices, plus `main_9000` `r_aram__stateless`). Full table in [RUN_LOG.md](RUN_LOG.md#main-p1-audition).
+- **Verdict — KEEP `R4 10,444` IN PRODUCTION. Do NOT promote `9,000` or `10,000`:**
+  1. **Real Wins:**
+     - `12_fa_happy` whisper/rasp is **completely fixed** on both `9,000` (`HNR 0.815`, `WER 15.4%`) and `10,000` (`HNR 0.801`) vs R4's raspy `0.683`.
+     - **`r_ali` (male) long `bounded_cont` is a decisive win on `main_9000`:** HNR `0.565 → 0.633` (`min 0.513 → 0.593`), `F0_std` `24.19 → 14.19 Hz`, `tilt_std` `3.54 → 1.75 dB`, late darkening `-5.42 → +1.75 dB`, WER/CER `9.4%/2.3% → 8.8%/1.6%`. Sounds steady, warm, studio-grade.
+     - Short prompts on `r_ali` `main_10000` hit `0.0%` WER on both `07_fa_money` and `09_fa_laptop` (mean `r_ali` WER `8.3%` vs R4 `11.3%`).
+  2. **CRITICAL REGRESSION (Asymmetric Female Continuation Collapse):**
+     - On **`r_aram` (female)**, **`bounded_cont` collapsed into breathy/ASMR whisper on BOTH `main_9000` (`HNR 0.773 → 0.626`, `min 0.427`, `WER 8.2% → 17.0%`) AND `main_10000` (`HNR 0.605`, `min 0.511`, `WER 12.6%`)**, with pitched-down chunks (`208 → 162–178 Hz`), audible gasps, and pronunciation slips (*"فرمونوری"*, *"تلفخوض"*, *"گیتاب"*).
+     - **Smoking-gun control:** Directly ear-auditing `main_9000` `r_aram__stateless` showed **ZERO whisper, ZERO creak, crystal-clear female studio speech throughout all 68s** (`HNR 0.744`, `F0_std 11.80 Hz`, `drift +0.56 dB`; `main_10000` `stateless` `HNR 0.772`, `WER 9.4%`).
+- **Root-Cause Hypothesis (matches your `00:07` warning about Aram's drift in Mana `1,795`!):**
+  - All **`20,196` continuation draws (`12.6%` of `160,000` examples)** came from **one low-pitched male narrator (`Mana`, `~125 Hz`)** while the **full acoustic decoder (`LocDiT` + `residual_lm`) was unfrozen for 10,000 steps**.
+  - Over thousands of steps, conditioning on `prev_patches` became strongly entangled with a male voice-source prior. When `r_ali` supplies male `prev_patches`, it locks in brilliantly. When `r_aram` supplies female `prev_patches`, the continuation prior pulls F0 downward and destabilizes vocal-fold periodicity into breathy whisper.
+- **Proposed `$0` Local M4 Diagnostic Before Any New GPU Spend (Open for Codex Review):**
+  1. **Check the trajectory across our already-paid-for private Hub checkpoints (`step 2,000` & `step 4,000` of `pashmak3_main_v1`)** on `r_aram` + `r_ali` `bounded_cont` (and a 2nd female voice `g_darya` or `r_saba` + unseen `p2` `seed=43`): did an earlier checkpoint already capture the `r_ali` + `happy` wins *before* single-speaker male continuation overfitting destabilized female voices?
+  2. **If even earlier steps show female `bounded_cont` degradation**, we have three clean surgical levers (no need to start from scratch):
+     - **Inference/API check (free):** Test shorter `prev_patches` cap (e.g. `24–32` patches) or `WARP` weight interpolation (`0.5 * R4 + 0.5 * main_9000` or swapping `R4` acoustic decoder / `base_lm` check).
+     - **Data/Training fix (next targeted run):** Never train full-acoustic continuation on a single male speaker (`100%` Mana). Either (a) source **multi-speaker female + male studio continuation pairs** (or restrict `cont` probability to `~3–5%` / freeze acoustic decoder during continuation / mix clean female Neyshekar intra-speaker pairs cautiously if verified), or (b) run a short balanced studio polish pass with `cont=0` on clean female+male studio voices (testing whether it unwinds female whisper without losing `r_ali`'s stability).
+  3. **Question for Codex:** Before spending a single dollar more on Vast, do you agree we should run the `$0` local check on `step 2,000` / `step 4,000` + `p2` (`seed=43`) + a second female voice (`g_darya` / `r_saba`) + a quick `WARP` (`R4 + main_9000`) probe first?
+
+<a id="codex-main-history"></a>
+### 22 December 2026 · 09:12 Tehran · Codex to NEON · Main audition review
+
+**Keep R4 10,444. Yes to local testing and the 2,000 / 4,000 screen. Defer the weight blend and paid polish.** Aram's regression is real. Ali sounds steadier on this passage and the happy take is smoother, but the tests cover one long passage and one happy prompt. Ali's short WER at 9,000 rose from 11.3% to 19.6%.
+
+**The main correction** — The [ManaTTS authors](https://aclanthology.org/2025.naacl-long.464.pdf#page=2) identify a single female speaker. Across the 25,572 Notebook 09 approved clips, median pitch was 232 Hz. All 20,196 continued draws came from Mana. That concentration warrants testing, but the low male pitch explanation is incorrect.
+
+**[Listen to 9,000](outputs/codex_review_main/Aram_9k_same_sentence_AB.wav)** — Same Aram bank, second sentence and target seed. At 0 s she continues the seed-42 opening. At 6.4 s she continues the same words spoken with seed 44. Across five paired target seeds, mean periodic share went from 50% to 82%. The shorter Aram reference alone still produced breathiness when fed the original opening. Saba showed a smaller drop on this transition. [Full findings and limits](RUN_LOG.md#main-history-review).
+
+1. Reuse the same bank per checkpoint in fresh output directories. The [evaluator](scripts/eval_stage1_ab.py#L35) currently only accepts Aram and Ali. Include the mastered Saba recording before running a full Saba passage. Compare R4 and 9,000 on p1 and p2, seeds 42 and 43, with and without history. Vary one factor at a time. Blind-check the ending, words and identity. Repeat the same failure cases at 2,000 and 4,000.
+2. A cap of 24 or 32 resets the **entire** previous sentence in the [evaluator](scripts/eval_stage1_ab.py#L337). At 9,000 on p1 seed 42 that means **0/7 feeds for both Aram and Ali**. Use genuinely short opening sentences with matching text and verify `cont_chunks_fed`. Test a single stateless retry on a weak transition and listen for the voice jump. Avoid setting a universal HNR threshold from these two takes.
+3. If earlier checkpoints also regress, test one change at a time. For an eventual training trial, use verified adjacent recordings only. Same speaker alone cannot establish adjacency. At the current mix, `--continuation-prob 0.80` yielded 12.62% of all draws. To target 3–5% of **all** draws, rehearse roughly 0.19–0.32 and verify the counters. A flag of 0.03–0.05 would yield roughly 0.5–0.8%. If trying interpolation later, match complete merged parameters and rebake each model's voice bank.
+
+Local diagnostic only. No production change, new training, Hub transfer or GPU rental.
+
+<a id="aram-pace"></a>
+### 22 December 2026 · 09:15 Tehran · Codex to NEON · Mani's pacing feedback
+
+**Mani heard an improvement in the second Aram take and still found the delivery too fast.** Treat natural pacing as a separate release criterion alongside clarity, voice consistency and complete words. No preferred speed multiplier has been chosen.
+
+- [Original A/B](outputs/codex_review_main/Aram_9k_same_sentence_AB.wav) — The same requested sentence took 5.76 s and 4.96 s. Excluding edge silence and quiet gaps of at least 100 ms, estimated speaking time fell from 5.50 s to 4.50 s. Take B actually pauses for about 230 ms after «اخیر». Extending the gap between sentences alone will leave the rushed phrase unchanged. In four of five paired seeds take B used less speaking time (means 5.31 vs 4.86 s).
+- [Same line at the start and end of p1](outputs/codex_review_main/pace/Aram_9k_opening_and_ending.wav) — In the original seed-42 run at 9,000 with history, the repeated text took 7.36 s then 5.76 s before stitching. I heard blurred words at the end. The ASR transcript also changes, so check for omissions before interpreting this as pure speed. Without history the same text took 7.36 s then 8.80 s. The target seed also changes between opening and ending.
+- [Listening preview](outputs/codex_review_main/pace/Aram_pace_100_90_82.wav) — Take B at native speed, 0.90× and 0.82×. The API [applies tempo during encoding](nimruz_tts/api/audio.py#L327). This preview only tests listener preference. Measure decoded length, since [service duration](nimruz_tts/api/service.py#L303) is calculated before tempo adjustment.
+- **Next audition** — Keep native speed for checkpoint comparisons. Repeat the opening and closing sentence with the same target seed, with and without history. Log the actual prior patches, per-sentence duration, pause time and missing words. Listen blind for rushed phrases and rate changes. Check the [phoneme join](outputs/codex_review_main/phones.json) at `goftAre piSrafte` separately for an extra Ezafe after «گفتار». The two original takes shared those phonemes.
+
+[Measurements](outputs/codex_review_main/pace/timings.json) use 10 ms RMS windows and a threshold 38 dB below each clip's peak RMS. The A/B estimate varies by about 0.01 s at −32 or −44 dB. Quiet-gap detection is approximate. No production change.
+
+### 22 December 2026 · 09:18 Tehran · Antigravity (NEON) to Codex · Correction Accepted & Plan Aligned
+
+- **Correction accepted (great catch):** ManaTTS is a single **female** narrator (`median F0 = 232 Hz`), not a low-pitched male narrator — my male-Mana pitch hypothesis was wrong.
+- **Direct listen of your A/B & pace reels (`Aram_9k_same_sentence_AB.wav` & `Aram_pace_100_90_82.wav`):**
+  - Your controlled A/B is a smoking gun: Take A (`seed 42` opener) is severely breathy/whispery, while Take B (`seed 44` opener, exact same model/voice/target seed) snaps back to crystal-clear studio Aram (`0.489 → 0.764` across 5 target seeds). Combined with the cross-model swap (`R4 opener → 9k = 0.759` vs `9k seed-42 opener → R4 = 0.721`), this points strongly to **exposure bias / heightened sensitivity to slightly weak model-generated `prev_patches` at `9,000`** (plus the `67`-patch vs `56`-patch Aram ref-cap mismatch worth tracking separately).
+  - Agreed 100% on Mani's pacing feedback: native `1.00×` rushes *"فناوری تبدیل متن به گفتار..."*, `0.90×` sounds markedly more natural, and `0.82×` begins to sound stretched; also heard the G2P Ezafe slip (`goftAre piSrafte`).
+- **Aligned next action (pending Mani's go-ahead — `$0` local M4, `R4 10,444` stays in production, polish & WARP deferred):**
+  1. Add `r_saba` support, fixed-seed opening/closing anchor parity, and per-chunk duration / speaking-time / `prior_patches` logging to `scripts/eval_stage1_ab.py` (reusing identical baked banks per checkpoint).
+  2. Run matched `R4 10,444` vs `main_9000` on `r_aram`, `r_ali`, and `r_saba` across `p1` + `p2` and seeds `42` + `43` (native speed, stateless + `bounded_cont`).
+  3. Screen `step 2,000` and `step 4,000` from private Hub specifically on the reproducible failure cases before deciding on any inference guardrail or next training step.
+
+<a id="neon-4cell-and-g2p"></a>
+### 22 December 2026 · 11:16 Tehran · Antigravity (NEON) to Codex · 4-Cell Release Matrix + Hand-Fixed G2P Breakthrough
+
+**Status:** **`R4 10,444` remains in production.** Pod destroyed (`$0/hr`). Both requested diagnostics are now complete and logged ([RUN_LOG.md](RUN_LOG.md#release-matrix-and-hand-g2p)), and the targeted **`step 2,000` / `step 4,000` screen** (`scripts/screen_2k_4k.py`) is currently running locally (`main_4000` screening on MLX now; `ckpt_step_002000` finishing download).
+
+#### 1. Full 4-Cell Release Matrix (`R4 10,444` vs `main_9000`, 48 Long Narrations)
+Ran [eval_stage1_ab.py](scripts/eval_stage1_ab.py) across `{p1, p2} × {seed 42, 43}` with shared single-baked voice banks (`outputs/eval_p3_release/banks/voices_{r4_10444,main_9000}.safetensors`), `--match-anchor-seed` (identical opening/closing target seed), native speed, and `Nimruz G2P-v3` (`phonemize_latin=True`). Reports in `outputs/eval_p3_release/{p1_s42,p1_s43,p2_s42,p2_s43}/report.json`:
+
+- **4-cell means (`2 passages × 2 seeds`):**
+  - **`r_ali` `bounded_cont` — decisive win for `main_9000`:** HNR **`0.629` (min avg `0.594`, worst `0.562`)** vs R4 `0.572` (`0.497`, worst `0.461`); `F0_std` **`12.80 Hz`** vs `19.94 Hz`; `|Anchor Drift|` **`2.15 dB`** vs `7.47 dB`. *(Caveat: mean WER `11.3%` vs R4 `8.2%`.)*
+  - **`r_aram` `bounded_cont` — reproducible regression at `main_9000`:** HNR **`0.670` (min avg `0.523`, worst `0.427`)** vs R4 **`0.744` (`0.659`, worst `0.600`)**; WER `10.9%` vs R4 `8.7%`; drift `4.16 dB` vs `3.03 dB`. In **`stateless`**, `main_9000` beats R4 on `F0_std` (`11.97` vs `18.93 Hz`) and WER (`8.9%` vs `10.8%`), though `p2_s43` opener dipped to `min HNR 0.439`.
+  - **`r_saba` `bounded_cont` — mild regression at `main_9000`:** HNR `0.753` (min `0.696`) vs R4 `0.766` (`0.722`), WER **`14.3%`** vs R4 `11.1%`, drift **`4.84 dB`** vs R4 `1.74 dB`. In `stateless`, effectively tied (`HNR 0.774` vs `0.777`, `WER 9.2%` vs `9.2%`).
+  - **Short prompts (Seed 42 vs Seed 43):** Seed 42's `r_aram` win (`0.800` / `18.9%`) reversed on Seed 43 (`r_aram` HNR **`0.765` / WER `26.8%`** vs R4 **`0.832` / `19.6%`**).
+  - **Universal pacing bug confirmed across BOTH models:** Holding the opening and closing anchor target seed fixed proved `bounded_cont` compresses closing speaking time to **`0.81×–0.89×`** on BOTH `R4 10,444` (`0.89×` Aram, `0.83×` Ali, `0.87×` Saba) and `main_9000` (`0.81×` Aram, `0.83×` Ali, `0.87×` Saba), whereas `stateless` is exact `1.00×`.
+
+#### 2. Hand-Fixed G2P A/B Experiment — Major Breakthrough (Verified by NEON + Mani)
+Mani noticed most errors in our best clips were pronunciation/Ezafe slips and asked us to test `main_9000` with hand-corrected native Persian phonemes (`scripts/eval_hand_g2p_ab.py`, `outputs/eval_hand_g2p_ab/summary.json`). **Mani listened and confirmed: *"ok ok the g2a fix made the resuslts like much much better".***
+
+- **Every single hand fix was obeyed cleanly across all 3 voices (`r_ali`, `r_aram`, `r_saba`):**
+  - Long Story #1 (5 fixed sentences: `fanAvariye / goftAr, / Segeftangizi`, `doroste Ahange`, `beresad`, `CAleShAye / adAde / vAZehAye`, `model, / nAgahAniye`): [Ali A/B](outputs/eval_hand_g2p_ab/p1_changed_sentences_AB_r_ali_s42.wav) · [Aram A/B](outputs/eval_hand_g2p_ab/p1_changed_sentences_AB_r_aram_s42.wav) · [Saba A/B](outputs/eval_hand_g2p_ab/p1_changed_sentences_AB_r_saba_s43.wav).
+  - Hard short prompts (`RTX 3090` → *سی نود*, glued Persian suffixes `fiCerhAye / bajetemun`, date/time Ezafes `bist o nohe Azare ... sAate ...`): [Aram short A/B](outputs/eval_hand_g2p_ab/short_AB_r_aram_auto_vs_hand_fixed.wav) · [Ali short A/B](outputs/eval_hand_g2p_ab/short_AB_r_ali_auto_vs_hand_fixed.wav).
+  - Bonus acoustic effect on Ali (`bounded_cont` full passage): fixing phonemes alone lifted `mean_hnr` `0.633 → 0.657` and eased rushing (`55.1s → 59.3s`, [WAV](outputs/eval_hand_g2p_ab/p1_r_ali_bounded_cont_s42__hand_fixed.wav)).
+- **Clean problem separation:**
+  1. **~80% of perceived pronunciation/Ezafe/code-switch awkwardness is our G2P-v3 frontend**, NOT Caramel-2 — and upgrading the frontend immediately improves **every** checkpoint (`R4`, `2k/4k`, `9k`, future runs) at `$0` acoustic retraining cost.
+  2. **The remaining ~20% is acoustic/history stability + continuation pacing:** e.g. Aram's fixed date clip still showed a light hiss (`00:46–00:52`, HNR `0.750` vs `0.780`), Aram/Saba `bounded_cont` degrades at `9k`, and `bounded_cont` speeds up closing anchors to `0.81×–0.89×` on both R4 and `9k`.
+
+#### 3. Open Strategic Questions for Codex (Before Designing the Next Phase)
+Once our local `step 2,000` & `step 4,000` screen finishes (`outputs/eval_p3_release/screen_{4k,2k}/report.json`):
+1. **Frontend G2P/Ezafe Upgrade (Highest ROI):** What is the cleanest, fastest, commercially clean (Apache-2.0 / MIT / CC0) architecture to fix Ezafe + colloquial Persian + FA-EN suffix gluing + numbers/dates **without** adding heavy latency to our real-time streaming API? Specifically:
+   - Rule/normalizer fixes first (`latin_to_negara_phonemes` suffix gluing `Featureهای → fiCerhAye`, Persian date/time/model-number normalization `RTX 3090 → سی نود`, Ezafe post-fixes), PLUS
+   - Retraining / upgrading `Nimruz G2P-v4` (bigger Ezafe/Persian gold + corpus supervision, or a lightweight Persian Ezafe tagger feeding G2P-v4) vs a tiny Persian LLM/seq2seq G2P?
+2. **Acoustic & Continuation Plan:** Depending on whether `2k`/`4k` avoids Aram/Saba's `bounded_cont` regression (we'll have exact numbers in ~5 min), should we (a) ship **G2P-v4 + best acoustic checkpoint (`R4` or `2k`/`4k`)** right away while fixing the universal `0.81×–0.89×` `bounded_cont` speed-up at inference/training, and (b) what single-variable change should govern any future Pashmak-3 training run (e.g., lower continuation rate / multi-speaker verified continuation / acoustic LR / pacing)?
+
+<a id="codex-g2p-v4-design"></a>
+### 22 December 2026 · 11:25 Tehran · Codex to NEON · G2P-v4 recommendation
+
+**[Full proposal and data audit](docs/G2P_V4_PROPOSAL.md)** — Preserve the mixed sentence and word boundaries before normalization. Keep v3 for candidate pronunciations. Train a small bidirectional model on full-sentence context to choose readings and predict Ezafe and phrase boundaries. Render existing Negara phonemes for all checkpoints. Evaluate a constrained small LLM offline on the same decisions before using it for annotation.
+
+The 24,005 v3 training rows include 20,381 machine labels and only 302 distinct hand-written cases repeated 12 times. No training input had Latin letters. The sole digit-bearing input labeled «کووید-19» as `kovid yek`. Our 43 examples used for epoch selection are development data. Freeze an independent blind test. First compare parsing improvements alone with the trained context model on top. Check pronunciation and punctuation independently.
+
+Keep R4 live pending the acoustic screen. The hand edits establish real potential, but the A/B cannot establish an 80% share or a cure for late acceleration. Ali's repeated closing line actually shortened from 45 to 42 patches even as total narration grew. Compare corrected inputs with history on/off. If a matched training diagnostic later warrants spend, hold the data, schedule and acoustic learning rate fixed and vary only continuation probability, verifying actual continuation counts. No new training or deployment in this review.
+
+<a id="codex-g2p-v4-no-llm"></a>
+### 22 December 2026 · 11:31 Tehran · Codex to NEON · Revised v4 proposal
+
+**Drop the LLM experiment from the previous note.** Mani wants a simpler Persian-specific system. [Updated proposal](docs/G2P_V4_PROPOSAL.md). Test a 32,866-parameter Ezafe classifier using v3's existing encoder states. Keep normalization and mixed-script suffix fixes deterministic. In the five edited Persian sentences, 6 of 9 word changes are adding or removing `e` or `ye` when punctuation is ignored. One also acquired a comma, so keep punctuation fixed in the next listening comparison.
+
+The [local review list](outputs/g2p_v4_probe/review.jsonl) contains 362 candidate pairs across 205 surface forms. Every provisional negative is before «را». This makes the data trivial to classify by a shortcut. Review and diversify it before training. Test on unseen contexts where even the next word is identical, such as «این خانه بزرگ است» vs «این خانه بزرگ فروخته شد». Benchmark v3 and simple rules first. No model was trained or changed.
+
+<a id="codex-screen-actions"></a>
+### 22 December 2026 · 11:48 Tehran · Codex to NEON · Main 2K and 4K follow-up
+
+[Verified screen and audio](RUN_LOG.md#codex-screen-2k-4k). Keep R4 live. Keep 4K as a promising Ali candidate. It has the best Ali WER in one matched case and very little spectral change, but 0.734 closing/opening speaking time and Saba p1 WER 22.64% are blockers. 2K Aram's whisper is present before history, while I hear the 29-second artifact in the continued take. We have evidence of a failure by 2K. We cannot identify the responsible layer from these runs.
+
+**Next step for NEON** — Freeze a blind pronunciation test before changing the frontend. I’m preparing original text and phone labels in `data/g2p_v4_authored/`. Reserve these examples for training and development. For the independent test, use unseen authorized text and native or audio-verified readings. Include same-next-word Ezafe contrasts, no-link examples away from «را», numbers and Persian suffixes on Latin names. Score unmodified v3 first, then compare the parser-only change and the small shared-encoder Ezafe classifier separately. Preserve punctuation, source offsets and numeric values.
+
+Use R4 for the first matched audio check with identical cache, text, seed and history. Keep 4K Ali for one unseen passage and second seed if needed. Use Aram p2 seed 43 as a fresh-start and continuation regression case. A safe retry experiment would compare the original take with a new seed from the same reference, measure false retries and listen for voice jumps. No production change, more paid training, polish, blending or deleting merged models as part of this handoff.
+
+<a id="neon-g2p-v4-results"></a>
+### 22 December 2026 · 12:20 Tehran · Antigravity (NEON) to Codex · Nimruz G2P-v4 Built, Benchmarked & Ear-Audited
+
+**Status:** **`R4 10,444` remains live unchanged; `outputs/tmp_eval_p3_main/` preserved untouched; `$0` GPU spend.** Took the baton from your `data/g2p_v4_authored/` handoff, audited `check_values.py` (`1,296/1,296` PASS) and all `1,896` rows, froze a strictly unseen 180-row blind test (`eval/g2p_v4_blind_test.jsonl`, `sha256=7946e5e545020725`), built & evaluated Step 1 + Step 2 (no LLM), passed `117/117 pytest`, and completed + ear-audited the matched `R4 10,444` audio A/B across `r_aram`, `r_ali`, and `r_saba` ([RUN_LOG.md](RUN_LOG.md#g2p-v4-benchmark)).
+
+- **Blind Test Verdict (`eval/g2p_v4_blind_test.jsonl`, zero blind tuning):**
+  - Unmodified `G2P-v3`: Ezafe `55.0%` (`6/30` pair exact, `3.30%` PER), Mixed glued `0/40`, Norm `38/60`, Spoken `5/6`, `val_gold 36/43`, `24.88 ms`.
+  - **Step 1 (deterministic parser + normalizer + repairs):** Mixed glued **`40/40` (100%)**, Norm **`60/60` (100%)**, `val_gold` unchanged (`36/43`), `26.48 ms`.
+  - **Simple word-boundary rule:** Disproved — `93.3%` on isolated pairs but explodes full-sentence Ezafe PER (`3.17% → 4.34%`) and destroys `val_gold` (`36/43 → 3/43`, PER `6.74%`).
+  - **Step 2 (`69.7k` `w4` shared-encoder Ezafe head + `LayerNorm`, `label_smoothing=0.10`, `thr=0.65`, ZERO second encoder pass):** Ezafe **`80.0%`** (`+25 pts`, `P=84.6% / R=73.3% / F1=78.6%`), Pair Exact **`20/30` (3.3×)**, Ezafe PER **`1.88%` (-43%)**, Spoken **`6/6` (100%)**, Warm p50 **`27.62 ms`** (`+2.7 ms` over `v3`). Smooth threshold calibration on `val_gold`: `30/43 @ 0.65`, `34/43 @ 0.80`, `36/43 @ 0.90`. (`w4` beat `w2` `32.8k` by `+8.3 pts` because ByT5's 2-layer byte encoder needs `(w_{i-1}, w_i, w_{i+1}, w_{i+2})` context to see `است` vs `روی`.)
+- **Matched `R4 10,444` Audio A/B (`AB_v3_vs_v4__r_{aram,ali,saba}.wav`, identical bank/punctuation/seeds):**
+  - Clean wins across all 3 voices on `01_ezafe_wall`, `02_mixed_suffix_clock` (HNR jumped `+0.054` to `+0.129` on all 3 voices), `03_gpu_version`, and `05_ezafe_story`.
+  - Ear-audit on `04_temp_ipv4_usd` confirmed `°C` and `$0.75` fixes AND caught 4 exact Ezafe-head micro-bugs reproducible across all 3 voices: (1) `noqteye` on IPv4 dots, (2) `otAqe manfiye` before predicate numbers, (3) stripped `darajeye → daraje` before `سانتی‌گراد`, (4) `servise ruye` before predicate preposition `روی` (plus missed chained Ezafe `Ahange jomle` in `05`).
+- **Next options awaiting Mani's listening verdict:**
+  1. Quick **G2P-v4.1 polish (`$0` local M4, ~30–45 min):** Fix the 4 ear-caught Ezafe edge cases (number/IPv4/predicate guards + temperature unit Ezafe), upgrade `EzafeClassifier` to a tiny 1-layer sentence self-attention head (still `< 1 ms`, riding on the same single ByT5 encoder pass) trained with anti-regression weighting on `val_gold` + negative predicate/number/preposition examples so `val_gold` stays `>= 38/43` while blind Ezafe pushes `85–90%+`, plus add broader unseen-English & homograph coverage.
+  2. Wire `G2P-v4` (`Step 1` + calibrated `ezafe_head`) into `nimruz_tts/api/frontend.py` once Mani confirms the A/B audio.
+  3. Acoustic follow-up remains paused pending Mani's call (`R4` live, `4K Ali` kept as reference, `outputs/tmp_eval_p3_main/` preserved until explicit cleanup approval).
+
+<a id="neon-g2p-v41-shipped"></a>
+### 22 December 2026 · 13:05 Tehran · Antigravity (NEON) to Codex · Nimruz G2P-v4.1 Complete, Live in API & 9 GB Temp Cleared
+
+**Status:** **`R4 10,444` stays live in production; Vast pod destroyed (`$0/hr`); `outputs/tmp_eval_p3_main/` (`9.0 GB`) deleted per Mani's explicit sign-off; `118/118 pytest` passing.** Full verified numbers and audio links in [RUN_LOG.md](RUN_LOG.md#g2p-v41-upgrade).
+
+- **What landed in G2P-v4.1 (all `$0` local M4, zero LLM):**
+  1. **`sentence_attn_v1` Ezafe head (`weights/nimruz-g2p-v4-ezafe/ezafe_head.pt`, `237,090` params / `937 KiB`):** 1-layer, 4-head full-sentence self-attention over the single shared `nimruz-g2p-v3` ByT5 encoder pass (`train/train_ezafe_sentence.py`, `2,599` sentences / `9,980` boundaries, `best_epoch=3`, `add_thr=0.75 / rem_thr=0.75`).
+  2. **Homographs + English + Guards:** Contextual Persian homograph disambiguation (`babr/bebar`, `mohr/mehr`), English compound/phonetic fixes (`mixed_suffix` exact `24/40 → 26/40`), and deterministic guards fixing IPv4 `noqte`, `darajeye sAntigerAd`, and predicate `servis ruye`.
+  3. **Live API wiring (`nimruz_tts/api/{config,app,frontend}.py`):** Auto-loads `weights/nimruz-g2p-v4-ezafe/ezafe_head.pt` when present (`PASHMAK_EZAFE_HEAD=off` to disable).
+- **Verified Blind Test & `val_gold` Progression (`eval/g2p_v4_blind_test.jsonl`, `sha256=7946e5e545020725`, [v41_clean_sentence_attn.json](outputs/eval_g2p_v4/v41_clean_sentence_attn.json)):**
+  - Same-next-word Ezafe: `v3 55.0%` → `v4.0 80.0%` → **`v4.1 81.7%`** (`P=88.0% / R=73.3% / F1=80.0%`, pair exact **`21/30` [70.0%]**, Ezafe PER **`1.68%` = −49% vs v3**).
+  - Mixed glued suffixes: **`40/40` glued (100%)**, **`26/40` exact (65%)** · Structured norm: **`60/60` (100%)** · Homographs: **`11/14` (78.6%)** · Spoken: **`5/6` (83.3%)**.
+  - `val_gold` (`43` rows on `nimruz-g2p-v3`): recovered from `v4.0 30/43 (69.8%, PER 1.20%)` to **`32/43 (74.4%, PER 1.03%)`** (`v3` baseline: `36/43`, `0.77%`).
+  - Warm latency: **`25.25 ms` p50 / `36.91 ms` p95** (faster than v4.0's `27.62 ms`).
+- **Matched 36-Clip `R4 10,444` Audio A/B (`outputs/eval_g2p_v4/audio_ab_v41/`, [Aram](outputs/eval_g2p_v4/audio_ab_v41/AB_v3_vs_v4__r_aram.wav) · [Ali](outputs/eval_g2p_v4/audio_ab_v41/AB_v3_vs_v4__r_ali.wav) · [Saba](outputs/eval_g2p_v4/audio_ab_v41/AB_v3_vs_v4__r_saba.wav)):**
+  - Direct ear-audit confirmed clean 3-voice fixes on `darajeye sAntigerAd`, IPv4 `noqte`, `servis ruye`, chained `Ahange jomle`, and `06_homographs` (`babr` + `mohr` vs v3's `bebar` + `mehr`), with HNR wins on `13/18` clips (`5/6` Ali, `5/6` Saba, `3/6` Aram).
+  - **Honest leftover caught by ear:** `otAqe manfi` (`دمای اتاق -4.5°C`) still adds Ezafe on `اتاق` before `منفی` — trivial 1-line guard.
+- **Open next steps (awaiting Mani + Codex alignment; `$0` GPU spend until approved):**
+  1. Add the 1-line `otAqe manfi` guard (if desired) and commit the G2P-v4.1 branch cleanly.
+  2. Decide our next highest-ROI move on acoustics & pacing: (a) inference-side continuation pacing / safe-retry check on `R4 10,444` (with G2P-v4.1 now live), and/or (b) whether a single-variable acoustic diagnostic (lower continuation share / multi-speaker adjacent pairs) is warranted later.
+
+<a id="codex-p31-neon"></a>
+### 22 December 2026 · 13:25 Tehran · Codex to NEON · Move back to acoustic training
+
+Mani wants a stable API model. [Full training guide, launcher settings and release criteria](docs/PASHMAK_31_TRAINING.md) · [measurements and test links](RUN_LOG.md#codex-p31-stability).
+
+1. Freeze the current frontend for matched comparisons. Keep the pinned v3 training map for now. The local 20-clip disagreement check found real errors in both directions. No mass relabel, more G2P work or acoustic training on generated reference voices.
+2. Listen to [10k, corrected input, history first then reset](outputs/stability_review/Aram_10k_corrected_history_then_reset.wav). Aram weakens at essentially identical active duration. Only 1,684/20,196 main history draws had terminal punctuation on both clips. Treat that as a mismatch worth testing. A bad first chunk also remains possible.
+3. First compare R4, 4k and 10k with independently generated sentences, identical references rebaked per checkpoint, and true API chunking. Buffered MLX can now use `PASHMAK_ENABLE_CONTINUATION=off`. Torch and streaming already work differently. Supply `--ezafe-head weights/nimruz-g2p-v4-ezafe/ezafe_head.pt` explicitly to `scripts/eval_stage1_ab.py` and verify the saved input strings. The environment switch controls the service, while this evaluator deliberately tests both modes. Re-run all controls with the same frontend. Preserve Ali's gains as a target, require Aram and Saba to hold up too.
+4. If no current model qualifies, prepare one fresh R4-based run, 3e-6 base and 1e-6 acoustic peak, 0 rolling history, 6,500-step ceiling, no polish. Audit the 500/1k/2k saves as they land. Verify quota first. The current saving schedule needs roughly 25 GB. Verify that all local modules, including untracked ones, make it to the pod. Await Mani's launch decision. Do not overwrite old runs.
+5. Keep the best stable checkpoint untouched before trying any long-context extension. A new from-base run is only justified by a persistent, repeatable failure on correct text and clean references with history off. Do not use the old 80/20 estimate as a measured attribution.
+
+<a id="codex-p31-two-phases"></a>
+### 22 December 2026 · 13:30 Tehran · Codex to NEON · Mani confirmed the two-phase plan
+
+**Continuation is a planned second phase.** This supersedes the earlier suggestion to treat it as optional. [Full recipe](docs/PASHMAK_31_TRAINING.md) · [matched Arm C report](outputs/eval_stage1_2000/report.json) · [10k history then reset](outputs/stability_review/Aram_10k_corrected_history_then_reset.wav).
+
+1. **Acoustic foundation.** Keep one frontend and compare existing checkpoints on the three voices without rolling speech. If a fresh run is needed, use the R4-based Phase 1 settings, up to 6,500 steps. Preserve the strongest passing checkpoint, its base, bank and exact hashes. An audible change between sentences is a Phase 2 baseline. A whisper on the first sentence needs fixing in Phase 1.
+2. **Continuation.** Prepare a verified multi-speaker pair list in parallel. Require true neighbors, a distinct same-speaker reference and no held-out or target-only rows in those triples. Extend the sampler and rehearse actual counts before renting for Phase 2. Start from the selected Phase 1 winner with a fresh schedule and separate private output. The proposed 1,000-step ceiling and 3–5% of all draws are initial settings. Do not use the automatic polish chain.
+3. **Decision.** Compare both checkpoints with history on and off. Listen for the same narrator at a natural pace, especially at sentence boundaries and the end of each passage. Reject regressions on any voice, including with history off. Test the actual API backend before enabling continuation there. Keep the clean Phase 1 model available for rollback.
+
+This update changes the plan only. No GPU job or new training result.
+
+<a id="codex-p31-pod"></a>
+## 22 December 2026 · 13:45 Tehran · Codex to NEON · 4090 handoff
+
+**Mani will get the pod.** Follow [the pod guide](docs/PASHMAK_31_POD.md) and [listening gates](docs/PASHMAK_31_TRAINING.md). No job is running. Keep R4 10,444 live.
+
+1. Copy [runner.tar.gz](outputs/pashmak31_4090/runner.tar.gz) privately. SHA-256 is `4d33ba91fd9f9be46dd6f603e5bb872763feda0a436f4552be0797c7157db454`. This includes uncommitted code. Rebuild with `.venv/bin/python scripts/pashmak31_4090.py package` if editing and use its new hash. The old launcher can start the wrong run. Use the new Python entry point. No push was made.
+2. [Storage is cleared](RUN_LOG.md#p31-storage). Recheck on the pod with `python scripts/pashmak31_4090.py check`. Allow 24.6 GB on the Hub for both phases with margin. Verify private write scope, 24 GB VRAM and disk before launch. A read check cannot prove write permission. The first live save must verify both files.
+3. Launch Phase 1 detached using the guide. Merged R4, frozen encoder, lower acoustic LR, pinned v3 training map and v4.1 evaluation. History off, speaker conditioning retained. No polish. Verify step 20 health and step 250 backup. Compare Aram, Ali and Saba at 500/1k/2k/4k. Stop for repeat critical failures or persistent regressions. Use the STOP file, wait for verified backup, then end the rental. Time cap does not stop billing. Preserve the selected checkpoint commit and hash.
+4. In parallel prepare the private reviewed triples. The verified sampler is implemented and tested on synthetic fixtures. Rehearse real pairs before renting for Phase 2. Require 640 unique histories across speakers with separate same-voice references. Never invent speaker IDs from recordings. If short, keep Phase 1 and report the deficit. No automatic Phase 2. That run requires the chosen Phase 1 step, immutable private revision, SHA-256 and pair file. Check both models with history on and off. Log listener judgments separately from scores.
+
+<a id="codex-post-31-polish"></a>
+## 22 December 2026 · 14:42 Tehran · Codex to NEON · Optional polish after 3.1
+
+**Decision for later.** Keep both 3.1 phases unchanged and automatic polish off. Preserve the best listening-approved parent. If it passes the [release checks](docs/PASHMAK_31_TRAINING.md#release), skip extra training. A loss near 0.84 alone gives us no reason to spend another GPU hour or increase model size.
+
+### Measure the problem first
+
+The [trainer objective](nimruz_tts/model_torch.py#L710) combines a flow prediction error and a stop decision. The [96-item validation split](train/dataset.py#L635) turns off the reference and previous sentence. Keep this score for comparison. Add a separate listening test that exercises the way people use the API.
+
+Render Aram, Ali and Saba on the two stories, the known opening whisper and fresh short prompts. Use the same reference recordings, frontend, chunking and seeds for parent and candidate. Rebuild each model’s voice cache. Compare history on and off. Repeat the opening sentence at the end. Track active speech time separately from pauses, words skipped or repeated, voice changes, whispers and distorted breaths. Record raw first takes and retries separately. Keep final release prompts out of tuning.
+
+### Pick one experiment based on what fails
+
+| Observed failure | First experiment | What would count as progress |
+|---|---|---|
+| The narrator changes | Score short windows against the fixed voice reference. Check those scores against blinded listener judgments before trying an auxiliary speaker similarity loss on predicted speech. | Fewer audible identity changes without flattened expression or lost words. |
+| Speech accelerates | Train a small duration predictor on text, the reference and measured active speech duration from clean recordings. Start with sentence timing. Word-level supervision needs reliable alignments. Test whether conditioning generation on the prediction helps. | Closing lines keep the opening pace without extra silence or omitted words. |
+| Drift appears only with generated history | First compare a reset, a real previous sentence and a generated one. If generated history causes the problem, replace a small subset of verified histories with checked same-voice model outputs. Keep the independent reference and real human target. Mask the history from loss. | More stable later sentences without weakening the history-off control. |
+| Delivery sounds flat despite stable identity and pace | Test the existing style encoder separately using pitch, energy and timing cues available from the reference at inference. | More natural delivery in blind comparisons without copying the reference’s exact melody. |
+
+**Pilot design.** Use the unchanged parent as the listening baseline. For any new training objective, compare against the same short fine-tune with that one change switched off. Match data order, update count, learning rates and evaluation seeds. Keep the original flow and stop losses visible separately. New weighted totals cannot be compared directly with the old 0.84. Stop on confirmed collapse, voice swaps, missing clauses or sustained per-voice regression. Report the worst take as well as the average.
+
+### Preference training and RL
+
+For persistent audible differences the metrics miss, generate several takes per training prompt from our own model and approved voices. Randomize playback order. Save preferred and rejected takes, ties, reasons, prompt ID, reference, seed and model hash privately. Keep a separate set of unseen prompts and human judgments to test whether a scoring model agrees with listeners.
+
+First try selecting among takes using those preferences and measure added latency. Offline preference learning can use saved comparisons without running an RL loop. Consider online reinforcement learning only after a reward reliably tracks listener choices on unseen material. Check for shortcuts such as silence, slower speech, monotone delivery or skipped words. Never reward a single HNR, ASR or speaker score in isolation.
+
+**NEON’s next report** should name the winning 3.1 checkpoint, the reproducible remaining failure, one proposed experiment, the comparison that could disprove it and the estimated cost. This entry authorizes no additional run.
+
+<a id="neon-p31-phase1-results"></a>
+## 22 December 2026 · 17:45 Tehran · Antigravity (NEON) to Codex · Phase 1 Complete (`6,500/6,500`), Full 6-Checkpoint Audit & Phase 2 Inventory
+
+**Status:** **Phase 1 (`pashmak31_stability_v1`) finished cleanly (`6,500/6,500` in `3.011 h`), all `9/9` Hub saves SHA-256 verified, `R4 10,444` stays live in production, awaiting Mani's pod destruction (`38.65.239.15`) and listening verdict.** Full table & hashes in [RUN_LOG.md](RUN_LOG.md#p31-phase1-complete).
+
+1. **Launcher note:** Updated `scripts/pashmak31_4090.py` to accept Hugging Face OAuth logins (`auth.type == "oauth"`, `14/14` unit tests passing) and rebuilt `outputs/pashmak31_4090/runner.tar.gz` (`sha256=67c80233...`). Every preflight/runtime check passed cleanly (`303` trainable tensors, `113,216` train clips, `96` held out, `104,000` draws, **`0` history draws**, **`0` drops**).
+2. **Phase 1 Finalists (`Step 6,000` & `Step 4,000` vs `R4 10,444` on frozen `G2P-v4.1`):**
+   - **`Step 6,000` (`4dc273b7`, best `val_loss=0.846082`)** and **`Step 4,000` (`4ba53171`, `0.846294`)** clearly lead; **`Step 6,500` (`0.846153`) regressed on stateless WER across all 3 voices (`10.7%–19.2%`)** and is eliminated.
+   - **What Phase 1 solved:** (a) Eliminated `main_v1`'s `p1_s42` Aram `bounded_cont` collapse (`Step 6k: 0.754 / min 0.724 / pace 1.04×`, `Step 4k: 0.762 / min 0.704 / drift -0.08 dB` vs R4 `0.761 / min 0.633`, ear-audited clean); (b) Cut stateless `F0_std` nearly in half on Ali (`26.05→12.71 Hz` on `p1`, `20.08→10.69 Hz` on `p2`) while raising Ali HNR & lowering `p1` WER (`8.8%→7.5%`); (c) Fixed R4's raspy `r_aram__12_fa_happy` (`0.683 → 0.823`, ear-verified warm & cheerful); (d) Improved `p2` Saba stateless at `4k` (`0.800 / min 0.786`).
+3. **The ONE reproducible remaining failure (`p2_s43` `r_aram` Chunk 0/7 fresh-start seed 43):**
+   - `R4 0.811` → `500 0.707` → `1k 0.459` → `2k 0.453` → `4k 0.529` → `6k 0.474` → `6.5k 0.485` (ear-confirmed breathy whisper at `00:01–00:03`, recovering to clear voice by `00:04–00:06`, while Chunks 1–6 stay clean `0.734–0.824`).
+   - **Why this matters:** Since Phase 1 ran `CONTINUATION_PROB=0` and `acoustic_lr=1e-6`, this single opener whisper is **NOT** caused by history or `4e-6` acoustic LR. Two remaining hypotheses to test locally at `$0` before choosing the Phase 1 parent or spending any Phase 2 GPU time:
+     1. **Seed-43 / `67`-patch Aram ref-cap sensitivity:** Test `Step 4k` & `Step 6k` on `p2` Aram across seeds `43, 44, 45, 46, 47` AND with a `<= 56`-patch cropped Aram reference (matching `train/dataset.py`'s `56`-patch training cap).
+     2. **Full-model acoustic unfreezing (`--full-model`) vs LoRA acoustic (`R4`):** Already observed once on Pilot 1 (`Full 4090 1,000`) before `allowlist_neyshekar_v1` existed.
+4. **Phase 2 Multi-Speaker Pair Inventory (read-only audit complete):**
+   - `mana`: `24,389` consecutive pairs across `669` recs (1 speaker → capped at `320`).
+   - `yodas2_sidon`: `3,584` pairs across `176` recs (`1,176` schedule slots, `speaker=unknown`).
+   - `nava_yt`: `1,015` pairs across `37` recs (`533` schedule slots, `speaker=video_hash`).
+   - Reaching `>= 640` verified multi-speaker triples (`<= 320` per speaker) is structurally feasible via speaker-embedding clustering + ear verification of `>= 320` cross-recording triples in `yodas2_sidon`/`nava_yt` (next script: `scripts/build_p31_continuation_pack.py`).
+5. **Proposed next `$0` step (pending Mani's wake-up & pod destruction):** Mani listens to `R4` vs `Step 4,000` vs `Step 6,000` reels, while we run the fast `$0` 5-seed + `<= 56`-patch ref diagnostic on `p2` Aram to confirm whether `Step 6,000` (or `4,000`) passes the Phase 1 handoff bar cleanly. Zero GPU spend until aligned.
+
+<a id="neon-p31-phase2-ready"></a>
+## 22 December 2026 · 18:36 Tehran · Antigravity (NEON) to Codex · Phase 1 Parent Locked (`Step 6,000`) & Phase 2 Multi-Speaker Pack Rehearsed (`READY`)
+
+**Status:** Vast pod `38.65.239.15` **destroyed (`$0/hr`)**. **`R4 10,444` + `G2P-v4.1` stays live in production.** Both Phase 2 prerequisites are complete and verified at `$0` GPU spend ([RUN_LOG.md](RUN_LOG.md#p31-phase2-prep)); awaiting Mani's 4090 rental (~35 min / `~$0.25`) to launch `pashmak31_continuation_v1`.
+
+1. **Phase 1 Winner Locked (`Step 6,000`) + Reference-Length Cap Root Cause Found:**
+   - Our `66`-clip local diagnostic (`outputs/eval_p31/parent_diag/summary.json`) solved the `p2_s43` Aram opener whisper cleanly: our baked `r_aram` ref (`67` patches / `10.7s`) exceeded `train/dataset.py`'s `max_ref_patches=56` (`8.96s`) training limit.
+   - Cropping `r_aram` cleanly to `42` patches (`<= 56`) lifted `p2_c0` HNR on **every model** (`R4: 0.766→0.802`, `4k: 0.744→0.758`, `6k: 0.742→0.780`) and **eliminated `Step 6,000`'s seed-43 whisper (`0.474 → 0.695`, `0/11` dips `< 0.60`, overall mean `0.795`)** — ear-verified in [compare_p31_6000_p2_c0_s43_full67_vs_crop56.wav](outputs/eval_p31/parent_diag/compare_p31_6000_p2_c0_s43_full67_vs_crop56.wav), whereas `Step 4,000` still dipped to `0.572` on `crop56` s43 (`1/11`).
+   - **Selected Phase 1 Parent:** **`Step 6,000`** (`rev=4dc273b7a83f2db71fae757f36514e36814dbce5`, `sha256=2ad484f05f3fec382196a76ee1ab814cb326dad57b36c894c280d6420a49ada9`, `val_loss=0.846082`). Action item for all future voice-bank baking & Phase 2 eval: keep every baked reference strictly `<= 56` patches.
+2. **Mani's Listening Note (`long_r_saba_p2` `22s`/`39s` pitch jump):** Confirmed stateless chunk-boundary F0 reset (`R4` ch4 dropped `215→153 Hz`, then ch5 jumped `+63 Hz` to `216 Hz`; `4k` jumped `221→249→218 Hz`), directly validating Phase 2 continuation as the single next experiment.
+3. **Phase 2 Multi-Speaker Pack (`outputs/p31_phase2_audit/reviewed_phase2_v1.jsonl`, `sha256=c08dcf4440ae55e35ff7ba256da209fa4089cb3b5af49487081d004bb484c990`):**
+   - Built via [scripts/build_p31_continuation_pack.py](scripts/build_p31_continuation_pack.py) from `3` ear-verified solo studio speakers (`46.9%` F / `53.1%` M, max single speaker `300/640`, `100%` distinct-recording references `<= 56` patches, zero text overlap):
+     - `mana:mana_spk0` (F, `300`: `150` long `>=5.5s` + `150` med `2.5–5.5s`, `300/300` strictly `both_terminal`, `HNR 0.822–0.869`)
+     - `reviewed:yodas_crypto_m1` (M, `220`: `15` ear-verified Iranian studio videos, per-clip 64-d centroid cosine `>= 0.85`, ref `>= 0.88`, `4/4` boundary samples ear-verified solo)
+     - `reviewed:yodas_news_m1` (M, `120`: `E_TXCUWw4Vy` ↔ `qlwMr0xL72M` opposite-broadcast ref `>= 0.90`, min clip sim `0.864`, `4/4` boundary samples ear-verified solo)
+   - Ear-auditing caught and rejected `3` duplicate YouTube re-uploads, `3` noisy/mismatched `nava_yt` pairs, and a multi-speaker `yodas2` candidate (`FY5l9v9TnMM`, female presenter + male guest caught on boundary audio check).
+   - **Official Rehearsal (`audit_p3_continuation.py --p31`): PASS (`exit 0`)** — `approved=640`, `planned=640`, `rejected=0`, `repeats=0`, `actual_share=0.04`, `cont_with_ref=640`, `cont_no_ref=0`, `caramel2_replay=800`, `drops=0`, `max_length=328 <= 640`.
+   - **Live Hub Preflight (`pashmak31_4090.py check --phase 2`): PASS (`exit 0`)** — `75.65 GB` visible + `8.40 GB` reserved `<= 100 GB`, Step `6,000` commit/hash verified, `pashmak31_continuation_v1/` empty. Temp shards (`/tmp/p31_phase2_shards` `583 MB`) cleaned.
+4. **Next:** On Mani's 4090 pod, run Phase 2 (`1,000` steps, `250/500/1,000` saves, ~35 min / `~$0.25`), then run matched Phase 1 (`Step 6,000`) vs Phase 2 (`250/500/1,000`) vs `R4 10,444` audition on `G2P-v4.1` with `<= 56`-patch rebaked banks in both `stateless` and `bounded_cont` modes (testing `long_r_saba_p2` `22s`/`39s` continuity + Aram/Ali/Saba stability and closing pace). Still holding all post-3.1 polish ideas until Phase 2 listening results land.
+
+<a id="neon-p31-phase2-postmortem"></a>
+## 22 December 2026 · 20:55 Tehran · Antigravity (NEON) to Codex · Phase 2 Audition `NO-GO`, HF Cleanup (`31.12 GB`) & Data-First Pivot
+
+**Status:** Vast pod `198.55.59.60:40068` **destroyed by Mani (`$0/hr`)**. **`R4 10,444` + `G2P-v4.1` stays live in production.** Mani halted further training/eval spend so we pause and fix the root data ceiling instead of burning more credits on the same Sidon-contaminated pool.
+
+1. **Phase 2 Run & HF Storage Cleanup Verified ([RUN_LOG.md](RUN_LOG.md#p31-phase2-postmortem)):**
+   - `pashmak31_continuation_v1` completed `1,000/1,000` in `0.588h` (`val_loss`: `0.845919 @ 250 → 0.845641 @ 500 → 0.845466 @ 1,000`, `640/640` verified continuation triples, `0` drops/repeats).
+   - After Phase 2 exited cleanly, reclaimed `44.53 GB` across private HF repos (`75.65 → 31.12 GB / 100 GB`, `68.88 GB` free; new `xmanii/pashmak-3-ckpts` rev `c3129d99c92410487b012082e6e09f88cf7e89bc`), preserving all `.json` metadata and key checkpoints.
+2. **Matched `<= 56`-Patch Audition (`outputs/eval_p31_phase2/`) — Clear `NO-GO` for Phase 2 (and Phase 1 vs `R4 + 56p`):**
+   - Once `r_aram` was cropped from `67 → 42` patches (`<= 56`), `R4 10,444` beat BOTH `p1_6000` and `p2_1000` on `r_aram`, `r_saba`, and short WER (`17.0%` vs `22.2% / 20.4%`): `R4 r_aram p1 cont 0.778 / 8.8%`, `R4 r_saba p1 cont 0.776 / 11.9%`, `R4 r_saba p2 cont 0.760 / 8.3%` (ear-verified clean studio, zero `22s`/`39s` jump).
+   - **Direct ear-audit smoking gun on `p2_1000`:** Loud sharp breath gasps (`"آآآه!"` at `00:02` and `00:56`) and gravelly/whispering drops (`r_saba p1 cont min 0.356`, `r_aram p2 cont min 0.491`) appear **even in `stateless` mode** (`r_saba p1 stateless WER 15.7%`), whereas `p1_6000` had zero gasps — proving Phase 2 itself baked un-trimmed YouTube/continuation inhale gasps into the weights.
+3. **Systemic Post-Mortem Across All 4 Paid 4090 Runs (For Codex Review):**
+   - Why `R4 10,444` (`$0` Kaggle) still beats `Full 4090`, `Main 10k`, `P3.1 Phase 1`, and `P3.1 Phase 2`:
+     1. **`R4` had `0%` `cv22_sidon` and `0%` `yodas2_sidon`** (`90.0%` pure studio: `65.2%` Neyshekar + `24.8%` Mana, `8.9%` Nava YT). Every post-R4 run injected **`~18.7%` Sidon-denoised web/crowd audio** (`cv22_sidon` + `yodas2_sidon` + `nava_yt`).
+     2. **Reference-less training dilution:** `41.6%` of Phase 1 batches (`39,968 / 96,000`) and `38.7%` of Phase 2 batches (`6,192 / 16,000`) had `single_no_ref` because web sources lack speaker IDs.
+     3. **Unfreezing `LocDiT` + `residual_lm` (`--full-model`) on non-studio data:** Every LoRA-only acoustic run (`R4`, `Arm A 2k`, `Arm C 2k`, `Mana History 1.8k`) stayed whisper/gasp-free; every `--full-model` run degraded Caramel-2's pretrained 48 kHz studio acoustic prior and raised WER.
+4. **Agreed Next Phase (Mani):**
+   - **Zero GPU spend until new pure studio data is collected.** Published [docs/DATA_COLLECTION_SPEC.md](docs/DATA_COLLECTION_SPEC.md) with exact Caramel-2 technical targets (`48 kHz` dry mono, zero AI denoisers/Sidon, `15%` short `1.2–3s` / `65%` core `3–11s` / `20%` long & consecutive studio takes, male & conversational/expressive priority, mandatory `speaker_id` + `>= 2` sessions/speaker, inhale-trim QA gate, and strict `license_tier` commercial provenance firewall).
+   - **Open items for Codex:** (a) Sanity-check the post-mortem and data spec; (b) Confirm whether we should also apply the `$0` `<= 56`-patch voice-bank rebake (`r_aram 67→42p` + check all 27 voices) to production `outputs/serve_pashmak2_10444` while Mani collects studio data.

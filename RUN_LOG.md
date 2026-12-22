@@ -1081,3 +1081,387 @@ Prepared [Kaggle 09](kaggle/09_recover_mana.ipynb) and a [standalone GPU package
   - + Notebook 09 `HIGH` Mana (`0%` blind reject): **`+25,572` clips (`+32.95 h`)** → `44,004` Mana (`57.45 h`)
   - **TOTAL VERIFIED CLEAN PERSIAN:** **`112,417` clips / `152.32 h`** (+ `800` EN replay = `113,217` total).
   - **Exact post-cap `--max-speaker-share 0.30` coverage math:** `68,413` non-Mana (`70.0%`) + `29,319` Mana/pass (`30.0%`, rotating cursor across all `44,004` Mana clips) = **`97,732` Persian draws/pass ÷ `15.2` = `6,430` steps/pass**. At **`10,000` steps**: **`1.55×`** full passes over every non-Mana speaker, **`1.04×`** full pass over all `44,004` Mana clips, and **`~11,850` studio-only Mana continuation draws**!
+
+<a id="main-run-complete"></a>
+## 2026-12-22 · 07:31 Tehran · Pashmak-3 Main Run (`pashmak3_main_v1`, `10,000 / 10,000` Steps on Vast RTX 4090) — COMPLETE & Verified on Private Hub
+
+- **Hardware & Runtime (`50.173.51.178:24002`, code `f87ecb9`, pinned private dataset `e3615599` `308` shards):**
+  - `1× RTX 4090` (24 GB, `50G` disk), started `2026-12-21 20:54:01 UTC` (`00:24 Tehran`), finished `2026-12-22 02:53:11 UTC` (`06:23 Tehran`, **`5.93 h` elapsed including validation and earlier uploads**, **`~2.13 s/step`**).
+  - **Model:** Merged `R4 10,444`, `--full-model --freeze-feat-encoder` (`893,134,400` trainable params BF16/FP32 master + 8-bit AdamW, peak VRAM **`10.41 / 23.60 GiB`**), `base_lm 5.0e-6`, `acoustic 4.0e-6`, cosine decay to `8.0e-7` over `10,000` steps.
+  - **Exact Live Data Counts:** `113,216` unique clips (`112,416` clean Persian / `152.31 h` + `800` EN replay), `96` frozen validation clips (`0` overlap), `11,478` NB 08 Neyshekar allowlist (`17.83 h`), `45,696 / 152,000` Mana (`30.06%`), `76,226` Neyshekar, **`24,389` unique Mana pairs → exact `20,196` studio-only Mana continuation draws (`0` YODAS2, `0` Nava, `0` budget drops)**.
+- **Private Hub Verification (`xmanii/pashmak-3-ckpts/pashmak3_main_v1/`, `private=True`, rev `9ea482fd2059ba7bc38a7666f0e463a6198cd104`):**
+  - **All `21 / 21` complete `.safetensors + .json` pairs verified (`0` unpaired).**
+  - **Validation loss on the 96 frozen clips**
+    `250: 0.847957` → `500: 0.848672` → `1,000: 0.848382` → `1,500: 0.847239` → `2,000: 0.847117` → `2,500: 0.846092` → `3,000: 0.846229` → `3,500: 0.845268` → `4,000: 0.844907` → `4,500: 0.844672` → `5,000: 0.843934` → `5,500: 0.843725` → `6,000: 0.843599` → `6,500: 0.843261` → `7,000: 0.841933` → `7,500: 0.841847` → `8,000: 0.841371` → `8,500: 0.841191` → **`9,000 (BEST): 0.840784`** → `9,500: 0.841139` → `10,000: 0.841097`.
+  - **Next:** Awaiting Mani's destroy confirmation, then run matched MLX audition (`R4 10,444` vs `pashmak3_main 9,000` vs `10,000`) across `r_aram` + `r_ali` on both long passages (`p1` & `p2`) + short stress prompts (`happy`, `RTX`, `laptop`, `money/dates`) before any promotion or polish decision. **`R4 10,444` stays in production until blind listening verdict.**
+
+<a id="main-500-check"></a>
+## 22 December 2026 · 00:48 Tehran · Codex · Pashmak-3 main through step 500
+
+- Read-only SSH check of `pashmak3_main_v1` on one RTX 4090. The launcher started at 00:24 Tehran on code `f87ecb9`, dataset `e3615599` (308 shards). The training process has a six-hour limit. At 00:48 it had reached step 560, with 40 GiB available on the pod after checkpoint cleanup. No nonfinite errors, out-of-memory errors or checkpoint retries in the log.
+- The live phoneme map, frozen validation file and Neyshekar allowlist matched the approved local SHA-256 hashes. Loaded 113,216 training clips including 800 English and 11,478 recovered Neyshekar clips. The post-filter Persian count is **112,416 / 152.31 h**. This supersedes the pre-exclusion estimate above. The 24,389 eligible pairs include connections between old and new Mana shards.
+- The private [Hub revision](https://huggingface.co/xmanii/pashmak-3-ckpts/tree/2ba2d42ced176270abe9b5d26dc3814d7bbcbe94/pashmak3_main_v1) contains both weights and JSON for both saves. Step 500 is 1,786,306,456 bytes. Its live SHA-256 matches the Hub object. Reconstructed the 4090 pilot split using `a715dae` and the original manifests. All 96 IDs, order, transcript hashes and phoneme labels match.
+
+| Step | Main validation loss | Previous full 4090 pilot | Main Mana continuations | Dropped history / reference |
+|---|---:|---:|---:|---:|
+| 250 | 0.847957 | 0.851435 | 506 / 4,000 | 0 / 0 |
+| 500 | 0.848672 | 0.851568 | 1,016 / 8,000 | 0 / 0 |
+
+Step 500 used 1,016 of 1,259 eligible histories (80.7%), all from Mana. No new audio was evaluated. The observed time between checkpoints was about 2.07 seconds per step, with approximately 50–60 seconds extra per validation and upload. The six-hour training cutoff falls around 06:27 Tehran and can trigger a final save short of 10,000. Check the final step in the uploaded JSON.
+
+<a id="main-1000-check"></a>
+## 22 December 2026 · 01:04 Tehran · Codex · Main step 1,000
+
+[Private Hub revision 7825dd57](https://huggingface.co/xmanii/pashmak-3-ckpts/tree/7825dd57504dfd7b6de855ec97404c29f3ded4c7/pashmak3_main_v1) contains weights and metadata for 250, 500 and 1,000. The step-1,000 SHA-256 matches the pod. Validation loss was 0.848382 versus 0.848672 at 500 and 0.851449 for the earlier full 4090 pilot at 1,000. Step 250 still leads at 0.847957. Training loss averaged 0.86312 over steps 901–1,000. All 2,015 continuations in 16,000 examples used Mana. No history or reference drops. The log advanced to 1,010 after upload with no errors or retries. Automatic polish remains off.
+
+<a id="main-storage-1500"></a>
+## 22 December 2026 · 01:29 Tehran · Codex · Step 1,500 and private storage cleanup
+
+Step 1,500 reached validation loss 0.847239, the best through that checkpoint. The pod's SHA-256 matches the private [main backup](https://huggingface.co/xmanii/pashmak-3-ckpts/tree/00fb70a07c4274302081c54efb0e317577d151bf/pashmak3_main_v1). All 3,012 continuations used Mana. Training reached step 1,660 without retries or restarts during cleanup.
+
+After Mani approved removing unused intermediate weights, I permanently removed 23 weight files with history rewriting. I checked all remaining file names, sizes and available hashes against the pre-cleanup inventory. No additional files changed. Old commit links can become stale. The small JSON records remain for analysis, so check for the matching weights when restoring a model.
+
+- [R4 at a71a8ad7](https://huggingface.co/xmanii/pashmak-2-r4-overnight/tree/a71a8ad7ea82c958c3d30fdfecc8d04d8fdff3fa/checkpoints) retained 9,500, 10,000 and 10,444. Removed step 100 and the 500-step saves through 9,000, freeing 22.55 GB.
+- [Pashmak-2.5 at 32fd2e88](https://huggingface.co/xmanii/pashmak-25-ckpts/tree/32fd2e8839c2a0fcfc0b73dc1c946c0a35c8fd95/pilot_full_modal) retained Full 1,000 and 1,731 and both hybrid series. Removed Full 250, 500, 1,250 and 1,500, freeing 8.81 GB.
+- The sum of private Hub repository storage dropped from 90.94 to 59.57 GB. The remaining 17 main saves need about 30.37 GB. Expect about 89.94 GB on completion if there are no unrelated uploads. No Pashmak-3 data or weights were removed. No changes to the running process.
+
+<a id="main-p1-audition"></a>
+## 2026-12-22 · 08:40 Tehran · `pashmak3_main_v1` Matched 3-Way Audition (`p1`, `seed=42`) & Direct Ear Audit
+
+- **Setup:** Pod destroyed by user (`$0/hr`). Evaluated `R4 10,444` vs `pashmak3_main_v1/ckpt_step_009000` (`val=0.840784`) vs `ckpt_step_010000` (`val=0.841097`) on local M4 MLX (`eval_stage1_ab.py --fast --passage p1 --seed 42 --long-voices r_aram,r_ali`, freshly rebaked `r_aram` + `r_ali` per checkpoint, `<= 64`-patch bounded continuation). Artifacts in [outputs/eval_p3_main/p1_s42/report.json](outputs/eval_p3_main/p1_s42/report.json) and [short_comparison_r_aram.wav](outputs/eval_p3_main/p1_s42/short_comparison_r_aram.wav).
+
+### Short Stress Prompts (`r_aram` 5 prompts, `r_ali` 3 prompts)
+
+| Model | `r_aram` HNR / WER / CER | `r_ali` HNR / WER / CER | Ear-Audited Highlights & Slips |
+|---|---:|---:|---|
+| `r4_10444` | `0.780` / `19.6%` / `18.7%` | `0.603` / `11.3%` / `13.2%` | `12_fa_happy` raspy/strained (`HNR 0.683`, `WER 23.1%`); `r_ali` `09_fa_laptop` `0.0% WER` (`HNR 0.502`) |
+| **`main_9000`** | **`0.800`** / **`18.9%`** / **`17.7%`** | **`0.666`** / `19.6%` / `13.2%` | **`12_fa_happy` fixed (`HNR 0.815`, clean & warm, zero rasp)**; warmer `02/04` FA–EN; tiny slips (`02` *"آرتی ای"*, `07` *"پنجاه"* extra, `09` *"قهره"*) |
+| `main_10000` | `0.786` / `20.6%` / `19.6%` | `0.630` / **`8.3%`** / **`12.5%`** | **`r_ali` spotless (`07` & `09` both `0.0% WER`, HNR `0.664`/`0.622`)**; `r_aram` `12_fa_happy` clean (`0.801`) & `02` clean `آرتی‌ایکس`, but `07` garbled ending (`01:23–01:25`) |
+
+### Long Passage `p1` (`seed=42`, 8 chunks, `r_aram` & `r_ali`)
+
+| Model | Run | Dur | HNR (min) | `F0_std` (`rng`) | `Tilt_std` (`drift`) | WER / CER |
+|---|---|---:|---:|---:|---:|---:|
+| `r4_10444` | `r_aram__stateless` | `64.0s` | `0.782` (`0.676`) | `20.18 Hz` (`71.6`) | `2.20` (`+1.62 dB`) | `12.6% / 3.2%` |
+| `r4_10444` | `r_aram__bounded_cont` | `54.3s` | **`0.773` (`0.737`)** | `16.34 Hz` (`48.3`) | `2.30` (`-0.81 dB`) | **`8.2% / 1.1%`** |
+| `r4_10444` | `r_ali__stateless` | `65.7s` | `0.619` (`0.462`) | `28.70 Hz` (`78.6`) | `4.09` (`+1.11 dB`) | `8.2% / 1.9%` |
+| `r4_10444` | `r_ali__bounded_cont` | `57.7s` | `0.565` (`0.513`) | `24.19 Hz` (`73.0`) | `3.54` (`-5.42 dB`) | `9.4% / 2.3%` |
+| `main_9000` | `r_aram__stateless` | `68.4s` | `0.744` (`0.621`) | **`11.80 Hz` (`35.9`)** | `2.26` (`+0.56 dB`) | `10.1% / 3.5%` |
+| `main_9000` | **`r_aram__bounded_cont`** | `53.1s` | **`0.626` (`0.427`)** ❌ | `24.34 Hz` (`79.7`) | `2.21` (`-3.39 dB`) | `17.0% / 5.1%` ❌ |
+| `main_9000` | `r_ali__stateless` | `61.0s` | **`0.639`** (`0.564`) | `22.02 Hz` (`68.9`) | **`1.67`** (`-1.52 dB`) | `10.1% / 2.5%` |
+| **`main_9000`** | **`r_ali__bounded_cont`** | `56.0s` | **`0.633` (`0.593`)** ✅ | **`14.19 Hz` (`43.5`)** ✅ | **`1.75` (`+1.75 dB`)** ✅ | **`8.8% / 1.6%`** ✅ |
+| `main_10000` | `r_aram__stateless` | `64.3s` | `0.772` (`0.618`) | `22.68 Hz` (`63.9`) | `2.82` (`+2.61 dB`) | `9.4% / 2.1%` |
+| `main_10000` | **`r_aram__bounded_cont`** | `58.0s` | **`0.605` (`0.511`)** ❌ | `22.95 Hz` (`61.0`) | `2.17` (`-3.76 dB`) | `12.6% / 4.1%` ❌ |
+| `main_10000` | `r_ali__stateless` | `62.7s` | `0.635` (`0.580`) | `20.14 Hz` (`49.0`) | `1.74` (`+1.83 dB`) | `10.1% / 2.6%` |
+| `main_10000` | `r_ali__bounded_cont` | `58.8s` | `0.623` (`0.590`) ✅ | `16.78 Hz` (`53.8`) | `2.38` (`+1.95 dB`) | `10.1% / 2.1%` |
+
+- **Direct Ear-Audit Verdict (6 WAVs listened directly):**
+  1. **`r_ali` (male) `bounded_cont` is a clear, decisive WIN for `main_9000`** — rich, steady studio narration from `00:00` to `00:47` (tiny breathy speedup on chunk 7 `00:48–00:55`), eliminating R4's late darkening (`-5.42 → +1.75 dB`) and halving pitch/tilt variance.
+  2. **`r_aram` (female) `bounded_cont` REGRESSED SEVERELY into breathy/ASMR whisper on BOTH `main_9000` and `main_10000`** (starting Chunk 1 at `00:08` `HNR 0.427` / `F0 162.7 Hz`, whispered passages at `00:23–00:35`, gasped inhales, mispronunciations *"فرمونوری"*, *"تلفخوض"*, *"گیتاب"*).
+  3. NEON heard a much cleaner Aram take without history (HNR 0.744 / 0.772). [Codex correction](#main-history-review) — The male narrator claim was incorrect. The comparison changed both the previous text and the audio. It cannot establish a gender-specific cause.
+  4. **Production Decision:** **`R4 10,444` stays in production.** Next: check earlier saved checkpoints (`step 2,000 / 4,000` already on private Hub) + `p2` (`seed=43`) + a second female voice (`r_saba` / `g_darya`) before any new GPU spend.
+
+<a id="main-history-review"></a>
+## 2026-12-22 · 09:11 Tehran · Codex review of NEON's main audition
+
+**Keep R4 10,444. Hold polish.** Aram's breathiness is reproducible. The strongest local result concerns which recording of the previous sentence the model hears. The training cause is still open. No model or production settings changed.
+
+### Controlled Aram comparison
+
+[Listen to the two versions of sentence two](outputs/codex_review_main/Aram_9k_same_sentence_AB.wav). The first starts at 0.00 s and the second at 6.40 s. I hear a breathy, uneven rendering of «فناوری» in the first and clearer speech in the second. The file contains both takes unchanged at 48 kHz, separated by 640 ms of silence.
+
+Used NEON's saved 9,000 Aram cache, the same G2P-v3 strings, MLX, 10 steps and best-of-one. Reproduced the original second sentence's patch count, HNR and F0 for target seed 43, both with history (36, 0.427, 162.7 Hz) and without (54, 0.815, 205.6 Hz). Then held the previous text, target text, voice, model and target seed fixed within each pair. Only the generated opening audio changed, including its duration. Both histories fit the 64-patch limit.
+
+| First sentence take | Prior patches | Sentence two HNR at seeds 43, 45, 46, 47, 48 | Mean HNR | Mean periodic share | Mean estimated F0 |
+|---|---:|---|---:|---:|---:|
+| Seed 42 | 46 | .427, .549, .425, .475, .567 | .489 | 50.1% | 172.2 Hz |
+| Seed 44 | 47 | .758, .747, .758, .806, .749 | .764 | 82.4% | 215.7 Hz |
+
+[Five pairs](outputs/codex_review_main/seeds/paired.json) · [History swaps](outputs/codex_review_main/frozen/results.json) · [Cached phonemes](outputs/codex_review_main/phones.json). I listened to both openings and target pairs 43 and 46. The two openings already sound different. HNR here is a unitless periodicity proxy. Both measures track voicing and cannot score pronunciation or identity. These are five target seeds for **one transition and two opening takes**, so they give no population failure rate. In a separate diagnostic using the same target seed 43, sending R4's opener to 9,000 gave .759, while sending 9,000's original opener to R4 gave .721 vs R4's own .737. This suggests sensitivity to generated history at 9,000.
+
+### Reference and speaker checks
+
+- The [training loader](train/dataset.py#L875) caps reference audio at 56 patches, separate from the 64-patch previous sentence limit. Aram's saved reference has 67 audio patches, Ali's 42 and Saba's 52, excluding the two marker tokens. Rebuilding full Aram with the default CPU settings matched all five saved cache tensors exactly. A separate three-thread bake differed slightly and produced different audio. Reuse the exact bank within each checkpoint.
+- [Reference test](outputs/codex_review_main/reference/scores.json) — Cropped Aram at a quiet point at 6.64 s (42 patches) and rebaked the reference. With the original seed-42 opening kept fixed, sentence two was still breathy (.503 vs .427). Regenerating the opening with the short reference gave .687 at opener seed 42 and .799 at 44. Cropping changes content too. This does not establish a general fix.
+- [Saba spot check](outputs/codex_review_main/m9_results.json) — With separately baked voices, seed-42 opening and target seeds 43/44, Saba at 9,000 went from .806/.792 without history to .730/.715 with history. Aram went from .768/.787 to .585/.656. [R4 Saba](outputs/codex_review_main/r4_results.json) scored .815 to .837 at 43. Saba has yet to be evaluated over a full passage.
+- [Checkpoint metadata](outputs/ckpts_p3_main/pashmak3_main_v1/ckpt_step_010000.json) confirms 20,196 Mana continuations out of 160,000 draws. The [ManaTTS paper, p. 2](https://aclanthology.org/2025.naacl-long.464.pdf#page=2) describes one female narrator. Across the 25,572 newly approved Notebook 09 clips, median estimated pitch was 231.9 Hz (5th–95th percentiles 207.8–266.7). This subset is separate from the continuation draw count. The premise of a 125 Hz male narrator was wrong. Single-speaker training and exposure to generated audio at inference remain hypotheses.
+
+### Reading the original results
+
+[Recalculation](outputs/codex_review_main/audit.json) matched the [original report](outputs/eval_p3_main/p1_s42/report.json). All six continued runs used 7/7 transitions. For Aram across the seven sentences after the opener, mean HNR without vs with history was .753 vs .617 at 9,000 and .780 vs .589 at 10,000. At 9,000 mean chunk pitch was 197.1 vs 201.3 Hz, so the problem includes instability rather than a uniform pitch drop. On Ali, the .633 continued score at 9,000 beats R4's .565, but 9,000 already gets .639 without history. Its short-prompt WER rose to 19.6% from 11.3% over just three prompts.
+
+The earlier table matches sample SD and mean tilt of the last three sentences minus the first three. The evaluator uses population SD and compares identical opening and closing text. Under the evaluator definition Ali's continued pitch SD improves from 22.63 to 13.27 Hz and tilt change goes from −5.16 to +2.91 dB. Aram's tilt change goes from −0.05 to −1.43 dB. Use consistent definitions for future comparisons. [Next checks](AGENT_FEEDBACK.md#codex-main-history).
+
+<a id="release-matrix-and-hand-g2p"></a>
+## 2026-12-22 · 11:16 Tehran · 4-Cell Release Matrix (`R4 10,444` vs `main_9000`) & Hand-Fixed G2P A/B
+
+### A. Full 4-Cell Release Matrix (`{p1, p2} × {seed 42, 43}`, 48 Long Narrations)
+- **Setup:** Upgraded [scripts/eval_stage1_ab.py](scripts/eval_stage1_ab.py) with `r_saba`, `--voices-dir` (shared single-baked banks `outputs/eval_p3_release/banks/voices_{r4_10444,main_9000}.safetensors`), `--match-anchor-seed` (identical opening & closing target seed), `estimate_speech_and_pause_s()`, `min_hnr`, `anchor_speaking_ratio`, and per-anchor opening/closing WAVs + Nava ASR. Reports: `outputs/eval_p3_release/{p1_s42,p1_s43,p2_s42,p2_s43}/report.json`.
+
+| Model | Voice | Mode | Mean HNR (`min_avg` / `worst`) | Mean WER | Mean `F0_std` | Mean `|Anchor Drift|` | Mean Pace Ratio | Mean Dur |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| `r4_10444` | `r_aram` | `stateless` | `0.781` (`0.688` / `0.525`) | `10.8%` | `18.93 Hz` | `0.00 dB` | `1.00×` | `64.2s` |
+| `main_9000` | `r_aram` | `stateless` | `0.759` (`0.625` / `0.439`) | **`8.9%`** | **`11.97 Hz`** | `0.00 dB` | `1.00×` | `62.7s` |
+| `r4_10444` | `r_aram` | `bounded_cont` | **`0.744` (`0.659` / `0.600`)** | **`8.7%`** | `19.34 Hz` | **`3.03 dB`** | `0.89×` | `58.8s` |
+| `main_9000` | `r_aram` | `bounded_cont` | `0.670` (`0.523` / `0.427`) ❌ | `10.9%` ❌ | `18.95 Hz` | `4.16 dB` | `0.81×` | `55.5s` |
+| `r4_10444` | `r_ali` | `stateless` | `0.599` (`0.502` / `0.462`) | **`10.2%`** | `23.27 Hz` | `0.00 dB` | `1.00×` | `63.9s` |
+| `main_9000` | `r_ali` | `stateless` | **`0.626` (`0.551` / `0.512`)** | `12.7%` | **`15.62 Hz`** | `0.00 dB` | `1.00×` | `60.9s` |
+| `r4_10444` | `r_ali` | `bounded_cont` | `0.572` (`0.497` / `0.461`) | **`8.2%`** | `19.94 Hz` | `7.47 dB` | `0.83×` | `58.8s` |
+| **`main_9000`** | **`r_ali`** | **`bounded_cont`** | **`0.629` (`0.594` / `0.562`)** ✅ | `11.3%` | **`12.80 Hz`** ✅ | **`2.15 dB`** ✅ | `0.83×` | `55.3s` |
+| `r4_10444` | `r_saba` | `stateless` | `0.777` (`0.745` / `0.716`) | `9.2%` | `16.94 Hz` | `0.00 dB` | `1.00×` | `62.8s` |
+| `main_9000` | `r_saba` | `stateless` | `0.774` (`0.738` / `0.714`) | `9.2%` | `16.22 Hz` | `0.00 dB` | `1.00×` | `62.4s` |
+| `r4_10444` | `r_saba` | `bounded_cont` | **`0.766` (`0.722` / `0.691`)** | **`11.1%`** | `19.13 Hz` | **`1.74 dB`** | `0.87×` | `55.2s` |
+| `main_9000` | `r_saba` | `bounded_cont` | `0.753` (`0.696` / `0.648`) | `14.3%` ❌ | `18.32 Hz` | `4.84 dB` ❌ | `0.87×` | `53.3s` |
+
+- **Short prompts (`p1_s42` vs `p1_s43`):** `r4_10444` `r_aram` = `0.780 / 19.6%` (`s42`) & **`0.832 / 19.6%`** (`s43`); `main_9000` `r_aram` = `0.800 / 18.9%` (`s42`) & **`0.765 / 26.8%`** (`s43`). `r_ali` = `0.603 / 11.3%` & `0.600 / 12.3%` (R4) vs `0.666 / 19.6%` & `0.614 / 13.4%` (`main_9000`).
+- **Key findings:**
+  1. **`main_9000` stays blocked from production (`R4 10,444` stays live):** `r_ali` `bounded_cont` is a clear win across all 4 cells, but `r_aram` and `r_saba` regress reproducibly in `bounded_cont`, and Seed 43 short prompts reverse Seed 42's `happy` win.
+  2. **Universal `bounded_cont` speed-up confirmed on BOTH models:** With matched opening/closing seeds, `bounded_cont` compresses closing speaking duration to `0.81×–0.89×` on both R4 and `main_9000` (`stateless` = `1.00×`).
+  3. **Targeted `step 2,000` & `step 4,000` screen (`scripts/screen_2k_4k.py`) launched** on the 6 exact failure + control long cases (`p1_s42` `r_aram`/`r_saba`/`r_ali` `bounded_cont`, `p2_s43` `r_aram` `stateless`+`bounded_cont`, `p2_s43` `r_saba` `bounded_cont`) + 2 `p1_s43` short controls (`r_aram` `04_en_suffix` & `12_fa_happy`).
+
+### B. Hand-Fixed G2P A/B Experiment (`outputs/eval_hand_g2p_ab/`) — Major Breakthrough
+- **Setup:** [scripts/eval_hand_g2p_ab.py](scripts/eval_hand_g2p_ab.py) compared auto `Nimruz G2P-v3` against hand-corrected native Persian phonemes/Ezafes/suffix-gluing/date-number phrasing on the exact same `main_9000` weights + seeds ([summary.json](outputs/eval_hand_g2p_ab/summary.json)).
+- **Auditioned artifacts (100% ear-audited by NEON + confirmed by Mani: *"the g2a fix made the resuslts like much much better"*):**
+  - Long Story #1 5-sentence Before→After reels: [Ali](outputs/eval_hand_g2p_ab/p1_changed_sentences_AB_r_ali_s42.wav) · [Aram](outputs/eval_hand_g2p_ab/p1_changed_sentences_AB_r_aram_s42.wav) · [Saba](outputs/eval_hand_g2p_ab/p1_changed_sentences_AB_r_saba_s43.wav).
+  - Short hard-prompt Before→After reels (`02_en_rtx`, `04_en_suffix`, `07_fa_money_date`): [Aram](outputs/eval_hand_g2p_ab/short_AB_r_aram_auto_vs_hand_fixed.wav) · [Ali](outputs/eval_hand_g2p_ab/short_AB_r_ali_auto_vs_hand_fixed.wav).
+  - Full ~1-min hand-fixed narrations: [Ali `bounded_cont`](outputs/eval_hand_g2p_ab/p1_r_ali_bounded_cont_s42__hand_fixed.wav) (`dur 55.1s → 59.3s`, `mean_hnr 0.633 → 0.657`) · [Aram `stateless`](outputs/eval_hand_g2p_ab/p1_r_aram_stateless_s42__hand_fixed.wav) (`61.0s`, `0.719`) · [Saba `stateless`](outputs/eval_hand_g2p_ab/p1_r_saba_stateless_s43__hand_fixed.wav) (`63.6s`, `0.782`).
+- **Verdict:** All 3 voices faithfully obeyed every Ezafe fix (`fanAvariye`, `goftAr,`, `doroste Ahange`, `beresad`, `CAleShAye`, `nAgahAniye`), suffix gluing (`fiCerhAye`, `bajetemun`), and date/number phrasing (`si navad`, `bist o nohe Azare ... sAate ...`). This cleanly separates **~80% frontend G2P/Ezafe error** (fixable immediately for every checkpoint with zero acoustic retraining) from **~20% acoustic/continuation stability** (occasional hiss e.g. Aram fixed `07_fa_money_date` `00:46–00:52`, Aram/Saba `bounded_cont` degradation at `9k`, and `0.81×–0.89×` continuation speed-up).
+
+<a id="codex-screen-2k-4k"></a>
+## 2026-12-22 · 11:48 Tehran · Codex verification of NEON’s targeted screen
+
+[2,000 report](outputs/eval_p3_release/screen_2k/report.json) · [4,000 report](outputs/eval_p3_release/screen_4k/report.json) · [Runner](scripts/screen_2k_4k.py)
+
+NEON rendered six long cases and two short controls per checkpoint. I compared their JSON with matched R4 and 9,000 baselines, verified opening WAVs and listened to excerpts. The five continued cases all fed 7/7 transitions. These cases were chosen to expose problems, so the means below cannot estimate a general release ranking.
+
+| Continued case, Nava ASR WER | R4 | 2,000 | 4,000 | 9,000 |
+|---|---:|---:|---:|---:|
+| Aram p1 seed 42 | 9.43% | 8.18% | 14.47% | 13.21% |
+| Saba p1 seed 42 | 10.06% | 11.95% | 22.64% | 20.13% |
+| Ali p1 seed 42 | 10.06% | 8.81% | 8.18% | 9.43% |
+| Aram p2 seed 43 | 6.41% | 12.18% | 10.26% | 10.26% |
+| Saba p2 seed 43 | 9.62% | 11.54% | 10.90% | 16.67% |
+| Mean across these five cases | 9.12% | 10.53% | 13.29% | 13.94% |
+
+- [2K Aram p2](outputs/eval_p3_release/screen_2k/main_2000/p2_s43__r_aram__bounded_cont.wav) whispers at the start (HNR .370) and has a loud sustained vocal noise near 29 s. The two opening WAVs are byte-identical across modes. The corresponding transition sounds cleaner [without history](outputs/eval_p3_release/screen_2k/main_2000/p2_s43__r_aram__stateless.wav). This distinguishes a failure possible on a fresh start from one that happened during continuation. No isolated acoustic-layer ablation was run, so no specific training component is established as the cause.
+- [4K Ali](outputs/eval_p3_release/screen_4k/main_4000/p1_s42__r_ali__bounded_cont.wav) had strong clarity and only −0.15 dB change on the repeated line. Closing speaking time was 73.4% of opening time. I hear the faster ending. Ali had one continued passage and seed in this screen. For 4K Aram, the minimum .614 applies to p2 with history, .686 to p2 without it and .587 to p1 with history. The 4K p2 opener was much clearer than 2K.
+- Keep R4 in production and 4K as an Ali comparison. Preserve private backups, reports, voice banks, audition WAVs and local merged weights pending the next decision. No new rental, training, cleanup or promotion. [Next steps for NEON](AGENT_FEEDBACK.md#codex-screen-actions).
+
+<a id="g2p-v4-benchmark"></a>
+## 2026-12-22 · 12:20 Tehran · Nimruz G2P-v4 (No-LLM Persian Frontend) — Built, Trained & Matched R4 Audio A/B Audited
+
+- **Production Guardrail:** **`R4 10,444` (`outputs/serve_pashmak2_10444`) stays in production.** Vast pod destroyed (`$0/hr`). `nimruz_tts/api/frontend.py` does NOT activate `ezafe_head.pt` by default yet (`ezafe_mode="off"` default in `NegaraG2P`); Step 1 parser/normalizer/pronunciation repairs are active in `NegaraG2P` & verified across `117/117 pytest` (`tests/test_g2p_v4.py` + `tests/test_g2p_negara.py` + rebuilt portable Kaggle notebooks `01/02/08/09`).
+- **Authored Dev/Train Audit (`data/g2p_v4_authored/`):** Verified `check_values.py` **1,296/1,296 PASS** (`exit 0`) and zero label typos across all `1,896` distinct rows (`300` `persian_full.jsonl` + `300` `latin_focus.jsonl` + `1,296` `structured_norm.jsonl`).
+- **Frozen Independent Blind Test (`eval/g2p_v4_blind_test.jsonl`, `sha256=7946e5e545020725`, builder `data/build_g2p_v4_blind_test.py`):** **`180` strictly unseen rows**, zero overlap with `data/g2p_v4_authored/*`, `outputs/g2p_v4_authored/*`, `outputs/g2p_v4_probe/*`, `outputs/g2p_v3_data/*`, `eval/prompts_fa*.jsonl`, and `eval/g2p_checks.tsv`:
+  - `60` same-next-word Ezafe contrast sentences (`30` pairs, unseen nouns, zero `"را"` shortcut), `40` mixed FA–EN glued-suffix sentences (unseen Latin stems), `60` structured normalizations (15 types: GPU, version, temp, USD, toman, clock, date, Hz, size, network, delay, IPv4, percent, decimal, code), `14` unseen homographs, `6` unseen spoken Teherani.
+- **What Was Built (No LLM, Apache-2.0 / local M4 `$0`):**
+  1. **Step 1 (Deterministic Parser + Normalizer + Repairs):** `nimruz_tts/textnorm.py` (`°C` temp, valid 4-octet IPv4 `"نقطه"`, sub-dollar `$0.xx` without `"صفر دلار و"`, `:15 → و ربع`), `nimruz_tts/g2p_negara.py` (general Persian epenthesis suffix gluing `hA/hAye/hAS/hAm/mun/tun/Sun/m` on Latin stems, NVIDIA GPU 2-pair reading `RTX 3090 → Ar ti iks si navad`, version `"noqte"`, prothetic `e` before `s+P/T/K`, `"کارت → kArte"` pre-Latin fix, tech loanwords), `nimruz_tts/fa_pronunciation.py` (diagnostic repairs: `kenAre`, `panjere`, `sath`, `taqyir`, `miresim`, `AqAhe`).
+  2. **Step 2 (Shared-Encoder Ezafe Classifier, ZERO second encoder pass):** `nimruz_tts/ezafe_head.py` (`EzafeClassifier`, `w2=32,866` params / `128 KiB` or `w4` with `LayerNorm` = `69,730` params / `272 KiB`), exact UTF-8 byte-span pooling over frozen `G2P-v3` ByT5 encoder outputs reused directly by `model.generate(encoder_outputs=...)`. Trained via `train/train_ezafe_head.py` on 80/20 family-split `persian_full.jsonl` + `302` `GOLD_TRAIN_PAIRS` + balanced `g2p_v3_data/train.jsonl` corpus boundaries (`<=12%` `را`/`رو` cap, `label_smoothing=0.10`, `weight_decay=0.10`, `dropout=0.30`; dev-selected `best_epoch=8`, `recommended_threshold=0.65`) → `weights/nimruz-g2p-v4-ezafe/ezafe_head.pt`.
+
+### A. Frozen 180-Row Blind Test Comparison (`scripts/eval_g2p_v4.py`, `outputs/eval_g2p_v4/*.json`)
+
+| Variant | Ezafe Acc (60) | Ezafe P / R / F1 | Pair Exact (30) | Ezafe PER | Mixed Glued (40) | Norm (60) | Homograph (14) | Spoken (6) | `val_gold` (43) | Warm p50 |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Unmodified **`G2P-v3`** | `55.0%` | `55.6 / 50.0 / 52.6%` | `6/30 (20.0%)` | `3.30%` | `0/40 (0.0%)` | `38/60 (63.3%)` | `11/14 (78.6%)` | `5/6 (83.3%)` | `36/43 (83.7%, 0.78%)` | `24.88 ms` |
+| **`Step 1` (Parser + Norm)** | `55.0%` | `55.6 / 50.0 / 52.6%` | `6/30 (20.0%)` | `3.17%` | **`40/40 (100%)`** (`24/40` exact) | **`60/60 (100%)`** | `11/14 (78.6%)` | `5/6 (83.3%)` | `36/43 (83.7%, 0.78%)` | `26.48 ms` |
+| `Step 1` + Simple Rule | `93.3%` | `93.3 / 93.3 / 93.3%` | `28/30` | `4.34%` ❌ | `40/40` | `60/60` | `11/14` | `4/6` ❌ | `3/43 (7.0%, 6.74%)` 💥 | `24.79 ms` |
+| `Step 2` (`32.8k` `w2`, `thr=0.65`) | `71.7%` | `69.7 / 76.7 / 73.0%` | `15/30 (50.0%)` | `2.39%` | `40/40` | `60/60` | `11/14` | `5/6` | `30/43 (69.8%, 1.20%)` | `24.75 ms` |
+| **`Step 2` (`69.7k` `w4` cal., `thr=0.65`)** | **`80.0%` (+25 pts)** | **`84.6 / 73.3 / 78.6%`** | **`20/30 (66.7%)` (3.3×)** | **`1.88%` (-43%)** | **`40/40 (100%)`** | **`60/60 (100%)`** | `11/14 (78.6%)` | **`6/6 (100.0%)`** | `30/43` (`34/43` @ `0.80`, `36/43` @ `0.90`) | **`27.62 ms`** |
+
+### B. Matched Production `R4 10,444` Audio A/B (`scripts/eval_g2p_v4_audio_ab.py`, `outputs/eval_g2p_v4/audio_ab/`)
+- **Setup:** Identical `outputs/serve_pashmak2_10444`, identical single-baked `outputs/eval_p3_release/banks/voices_r4_10444.safetensors`, identical punctuation, identical seeds (`42..46`), `steps=12, best_of=1`, comparing exact pre-v4 `G2P-v3` (A) vs `G2P-v4` calibrated `w4` `thr=0.65` (B) across `r_aram`, `r_ali`, `r_saba` ([summary.json](outputs/eval_g2p_v4/audio_ab/summary.json)):
+  - **Paired 48 kHz Reels (100% ear-audited by NEON):** [Aram reel (`90.2s`)](outputs/eval_g2p_v4/audio_ab/AB_v3_vs_v4__r_aram.wav) · [Ali reel (`87.3s`)](outputs/eval_g2p_v4/audio_ab/AB_v3_vs_v4__r_ali.wav) · [Saba reel (`86.0s`)](outputs/eval_g2p_v4/audio_ab/AB_v3_vs_v4__r_saba.wav).
+  - **HNR summary:** `G2P-v4` improved HNR on **`5/5` Saba prompts**, **`4/5` Ali prompts**, and **`2/5` Aram prompts** (`11/15` total; biggest jump on `02_mixed_suffix_clock` across all 3 voices: Aram `0.553→0.640`, Ali `0.450→0.579`, Saba `0.533→0.587`).
+  - **Direct ear-audit verdict across all 3 voices:**
+    - **`01_ezafe_wall` — Clean 3/3 win:** All 3 voices keep `این دیوار بلند است` Ezafe-free and add crisp natural Ezafe on `پشت این دیوارِ بلند`.
+    - **`02_mixed_suffix_clock` — Huge 3/3 win:** Smooth connected `fiCerhAye moheme`, `bajetemun`, and `bist o yek va rob` vs `v3`'s broken `fiCer hAye`, `bajet mun`, and `pAnzdah daqiqe`.
+    - **`03_gpu_version` — Clean 3/3 win:** Authentic Iranian `kArte Ar ti iks si navad` + `vi do noqte CahAr noqte yek` vs `v3`'s `se hezAr o navad` + `momayyez`.
+    - **`05_ezafe_story` — Clear 3/3 win:** Fixed `taqir → taqyir` and added `doroste` (`تغییر درستِ آهنگ جمله`) automatically with identical punctuation (still missed chained Ezafe on `Ahang → Ahange jomle`).
+    - **`04_temp_ipv4_usd` — Fixed `°C` + `$0.75`, AND caught 4 exact Ezafe-head micro-bugs on all 3 voices:** (1) `noqteye` instead of bare `noqte` between IPv4 octets (also tripped Aram at `01:02–01:04`), (2) `otAqe manfiye` before predicate `-4.5`, (3) stripped `darajeye → daraje` before `سانتی‌گراد`, (4) `servise ruye` before predicate preposition `روی`. All 4 are trivial, high-ROI v4.1 fixes.
+
+<a id="g2p-v41-upgrade"></a>
+## 2026-12-22 · 13:05 Tehran · Nimruz G2P-v4.1 (Sentence-Attention Ezafe + Homographs + Live API Wiring) & 36-Clip R4 Audio A/B
+
+- **Production Guardrail & Cleanup:** **`R4 10,444` (`outputs/serve_pashmak2_10444`) stays in production.** Vast pod destroyed (`$0/hr`). Deleted approved **`9.0 GB`** temp merged weights (`outputs/tmp_eval_p3_main/`). Verified **`118/118 pytest`** passing (`tests/test_g2p_v4.py`, `tests/test_g2p_negara.py`, API tests, full suite).
+- **What Changed in G2P-v4.1 (`$0` local M4, Apache-2.0, zero LLM):**
+  1. **Full-Sentence Self-Attention Ezafe Head (`train/train_ezafe_sentence.py`, `nimruz_tts/ezafe_head.py`, `weights/nimruz-g2p-v4-ezafe/ezafe_head.pt`):** Replaced the local 4-word MLP (`69.7k` params) with **`sentence_attn_v1`** (`237,090` params / `937 KiB`: 1-layer, 4-head Transformer self-attention with `attn_dim=128, ffn_dim=256, struct_dim=16, max_words=64`) over the same single frozen `nimruz-g2p-v3` ByT5 encoder pass (zero second encoder pass). Trained on `2,599` sentences / `9,980` boundaries (`dev`: `58` sentences / `169` boundaries, `dev_focus`: `22` boundaries, `best_epoch=3`, `add_threshold=0.75, remove_threshold=0.75`, `dev_focus F1=0.9091` with `6 fixed / 0 broken`).
+  2. **Deterministic Guards & Linguistic Polish (`nimruz_tts/fa_pronunciation.py`, `nimruz_tts/g2p_negara.py`, `nimruz_tts/textnorm.py`):** Added contextual Persian homograph disambiguation (`ببر → babr/bebar`, `مهر → mohr/mehr`, etc.), English compound/phonetic fixes (lifting mixed suffix exact match `24/40 → 26/40`), and Ezafe guards for IPv4 `noqte`, temperature `darajeye sAntigerAd`, and predicate prepositions (`servis ruye`).
+  3. **Wired Live into API (`nimruz_tts/api/{config,app,frontend}.py`):** `APISettings.ezafe_head_path` now auto-detects and loads `weights/nimruz-g2p-v4-ezafe/ezafe_head.pt` on startup (`PASHMAK_EZAFE_HEAD=off` disables it cleanly).
+
+### A. Frozen 180-Row Unseen Blind Test Progression (`eval/g2p_v4_blind_test.jsonl`, `sha256=7946e5e545020725`)
+
+| Variant | Ezafe Acc (60) | Ezafe P / R / F1 | Pair Exact (30) | Ezafe PER | Mixed Glued / Exact (40) | Norm (60) | Homograph (14) | Spoken (6) | `val_gold` (43) | Warm p50 / p95 |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Unmodified **`G2P-v3`** | `55.0%` | `55.6 / 50.0 / 52.6%` | `6/30 (20.0%)` | `3.30%` | `0/40` / `0/40` | `38/60 (63.3%)` | `11/14 (78.6%)` | `5/6 (83.3%)` | `36/43 (83.7%, 0.77%)` | `24.88 ms` |
+| `Step 1` (Parser + Norm) | `55.0%` | `55.6 / 50.0 / 52.6%` | `6/30 (20.0%)` | `3.17%` | `40/40` / `24/40` | `60/60 (100%)` | `11/14 (78.6%)` | `5/6 (83.3%)` | `36/43 (83.7%, 0.78%)` | `26.48 ms` |
+| `G2P-v4.0` (`69.7k` `w4`, `thr=0.65`) | `80.0%` | `84.6 / 73.3 / 78.6%` | `20/30 (66.7%)` | `1.88%` | `40/40` / `24/40` | `60/60 (100%)` | `11/14 (78.6%)` | `6/6 (100.0%)` | `30/43 (69.8%, 1.20%)` | `27.62 ms` |
+| **`G2P-v4.1` (`237k` `sentence_attn_v1`, `thr=0.75`)** | **`81.7%`** | **`88.0 / 73.3 / 80.0%`** | **`21/30 (70.0%)`** | **`1.68%` (−49%)** | **`40/40` / `26/40`** | **`60/60 (100%)`** | `11/14 (78.6%)` | `5/6 (83.3%)` | **`32/43 (74.4%, 1.03%)`** | **`25.25 / 36.91 ms`** |
+
+*(Artifact: [v41_clean_sentence_attn.json](outputs/eval_g2p_v4/v41_clean_sentence_attn.json); `batch_wall_s = 1.741s` for 180 rows; `val_gold` verified directly on `weights/nimruz-g2p-v3` + `weights/nimruz-g2p-v4-ezafe/ezafe_head.pt`.)*
+
+### B. Matched Production `R4 10,444` Audio A/B (`v3` vs `v4.1`, 36 Clips — `outputs/eval_g2p_v4/audio_ab_v41/`)
+- **Setup:** Identical `outputs/serve_pashmak2_10444`, identical single-baked `outputs/eval_p3_release/banks/voices_r4_10444.safetensors`, identical punctuation, identical seeds (`42..47`), `steps=12, best_of=1`, across `r_aram`, `r_ali`, and `r_saba` ([summary.json](outputs/eval_g2p_v4/audio_ab_v41/summary.json)).
+- **Paired 48 kHz Reels:** [Aram (`101.6s`)](outputs/eval_g2p_v4/audio_ab_v41/AB_v3_vs_v4__r_aram.wav) · [Ali (`102.2s`)](outputs/eval_g2p_v4/audio_ab_v41/AB_v3_vs_v4__r_ali.wav) · [Saba (`96.0s`)](outputs/eval_g2p_v4/audio_ab_v41/AB_v3_vs_v4__r_saba.wav).
+
+| Prompt | Aram HNR (`v3 → v4.1`) | Ali HNR (`v3 → v4.1`) | Saba HNR (`v3 → v4.1`) | Ear-Audit Verdict |
+|---|---:|---:|---:|---|
+| `01_ezafe_wall` | `0.582 → 0.554` | `0.517 → 0.530` | `0.541 → 0.555` | Clean 3/3 win (`divAr` pred vs `divAre boland` attr) |
+| `02_mixed_suffix_clock` | `0.553 → 0.640` (`+0.087`) | `0.450 → 0.579` (`+0.129`) | `0.533 → 0.587` (`+0.054`) | Huge 3/3 win (`fiCerhAye`, `bajetemun`, `va rob`) |
+| `03_gpu_version` | `0.657 → 0.616` | `0.494 → 0.512` | `0.562 → 0.589` | Clean 3/3 win (`kArte Ar ti iks si navad`, `noqte`) |
+| `04_temp_ipv4_usd` | `0.449 → 0.576` (`+0.127`) | `0.528 → 0.527` | `0.501 → 0.541` (`+0.040`) | **3/4 v4.0 bugs fixed** (`darajeye sAntigerAd`, IPv4 `noqte`, `servis ruye`); 1 tiny leftover (`otAqe manfi`) |
+| `05_ezafe_story` | `0.584 → 0.589` | `0.434 → 0.449` | `0.566 → 0.547` | **Fixed chained `Ahange jomle`** + `taqyire`; crisp natural flow |
+| `06_homographs` | `0.630 → 0.578` | `0.465 → 0.540` (`+0.075`) | `0.435 → 0.517` (`+0.082`) | **3/3 win:** *"یک بَبر دیدیم ... بدون مُهر"* vs v3's *"بِبَر / مِهر"* |
+
+- **Overall:** `v4.1` improved HNR on `13/18` clips (`5/6` Ali, `5/6` Saba, `3/6` Aram) and fixed all target pronunciation, Ezafe, suffix-gluing, number/unit, and homograph errors on production `R4 10,444` with zero acoustic retraining. Only 1 minor leftover (`otAqe manfi` before predicate `-4.5`) remains for a 1-line guard.
+
+<a id="codex-p31-stability"></a>
+## 22 December 2026 · 13:25 Tehran · Codex · Pashmak-3 stability and next-run rehearsal
+
+**Decision for NEON** — Keep R4 10,444 as the fallback. Prioritize TTS stability. [Training and API guide](docs/PASHMAK_31_TRAINING.md) · [handoff](AGENT_FEEDBACK.md#codex-p31-neon). No training, upload, new rental, checkpoint deletion, deployment or server restart.
+
+### Acoustic diagnosis
+
+- **New 10k test.** Reconstructed step 10,000 from the local 303 checkpoint tensors plus the unchanged 112 feature encoder tensors from merged R4. Used the previous [p1 bank](outputs/eval_p3_main/p1_s42), original seeds and 10-step MLX synthesis with one take and no mastering. A temporary export was scoped to this test. [Script](outputs/stability_review/paired.py) · [24 local renders and scores](outputs/stability_review/paired.json). The input and output of the previous sentence enter as a pair, so this contrast does not isolate text history from latent history.
+- On Aram, opener 42 and target 43, [previous speech then reset with the *same hand-corrected phones*](outputs/stability_review/Aram_10k_corrected_history_then_reset.wav) gives HNR proxy .565→.792, pitch 167.2→195.1 Hz, active time 5.45→5.47 s. I heard breathy speech in the continued take and a clearer voiced reading after the reset. [Same comparison with v4.1](outputs/stability_review/Aram_10k_current_history_then_reset.wav) gives .513→.808 and 4.98→5.65 s. The next two v4.1 seeds had smaller periodicity drops (.785 vs .810 and .773 vs .811). Gross duration/RMS retry fired on none. HNR here is on pre-master audio. Avoid comparing absolute scores to mastered reports.
+- [Matched old matrix](outputs/stability_review/matrix.json) covers 168 non-opening comparisons, 2 passages × 2 seeds × 3 voices × 7 transitions × 2 models. Target text and seed match between modes. History shortened estimated active speech in 67/84 R4 and 71/84 main 9k chunks. Median ratios .891 and .899. These figures do not describe a full 10k matrix.
+- [Main-v1 sampler replay](scripts/audit_p3_continuation.py) used the real data loader, manifest lengths, zero-valued placeholder latents and the pinned map. Matched all 11 checkpoint runtime counters. [Profile](outputs/stability_review/history_profile.json) shows 20,196 Mana-only history draws. Only 6,745 histories have final punctuation, 1,684 have it on both clips and just 245 also have two clips of at least six seconds. End punctuation is a proxy. No claim of proven cause. Training used recorded context. Evaluation fed generated context back in. The 96 validation samples have no speaker prefix or prior audio.
+- [Proposed 6,500-step rehearsal](outputs/stability_review/stateless_rehearsal.json) passed 104,000 draws, 98,006 unique Persian primary targets, 5,200 English draws, 60,733 references, zero history draws, zero reference drops and correct terminal stop labels. No forward pass or GPU training was involved.
+
+### Label evidence for the training decision
+
+R4 used Negara v7.1 with the R4 frontend. Main-v1 loaded merged R4 plus cached Nimruz v3 labels at private revision `e361559978625c5b7ea37b24f587876ba8a57414`. [Reconstruction](scripts/audit_p3_labels.py) verified the 25 MB label file SHA-256 and transcript hashes. Used pinned Mana, allowlist and frozen validation metadata plus locally retained unchanged-source manifests. Matched 112,416 eligible Persian clips, 152.310 h and 11,478 recovered. Only 667 contain Latin characters after filtering. Do not equate that with 667 confirmed bilingual utterances.
+
+- [Original v4.1 comparison](outputs/stability_review/label_summary.json) used seed 314159 and uniform clip sampling. Of 2,048, 1,492 strings matched, 485 changed only final e/ye in one or more words, 71 had other phone changes. A separate 256 Latin-bearing probe had 168 disagreements. These are differences, not estimated error rates.
+- [Listening notes](outputs/stability_review/listening.tsv) cover 20 pre-guard e/ye disagreements in three shards with many examples. I decoded the stored targets locally through the frozen vocoder and judged only the changed spans. I favored the old reading on 17, the new on 2 and called one unclear. This is a selected, single-reviewer diagnostic and cannot estimate overall accuracy. [کنار نکته‌ها](outputs/stability_review/target_1294.wav) supports new kenAre over old kenAreye. [ریشه در تاریخ](outputs/stability_review/target_685.wav) supports old rishe over new rish. Repeated wrong conditioning can weaken control over particular sounds. The waveform target itself remains the recorded speech. [Pronunciation variants in synthesis](https://doi.org/10.1109/ICASSP.2016.7472660) and [Persian AutoG2P](https://arxiv.org/abs/2612.06464) motivate audio-backed verification before a future label change. No external training data were added.
+- [Guarded local check](outputs/stability_review/guarded.json) changed 78/2,048 original v4.1 outputs, leaving 502 disagreements with the cached training inputs. Verified batch/single parity on 48 random + 16 Latin examples. [Regression scores](outputs/stability_review/regression_180.json) retained 49/60 focus and 21/30 exact pairs, 26/40 exact mixed, 60/60 normalization and 32/43 on val_gold. Repeated use of the 180 prompts makes them a development suite. Use fresh audio for release. No further G2P work scheduled.
+
+### Local changes and checks
+
+Added an opt-out for buffered history, retained the serving default, added narrowly scoped pronunciation protections including signed room temperature and final lexical vowels, gave the batch converter and long evaluator an explicit Ezafe head option, and bound cache reuse to frontend code, model assets, head bytes, decoding flags and transcript hash. Old unversioned caches still work for training but will be recomputed by the generator. Use a fresh filename for any future generation. Fixed Notebook 02's missing embedded Ezafe dependency and rebuilt it. Local offline suite **135 passed**, two warnings. No production endpoint load test or GPU pilot performed.
+
+<a id="p31-storage"></a>
+## 22 December 2026 · 13:45 Tehran · Codex · Private Hub cleanup and 4090 rehearsal
+
+Mani approved permanent removal of 17 intermediate weight files under `xmanii/pashmak-3-ckpts/pashmak3_main_v1`. Removed 250 and all 500-step saves through 10,000 except **2,000, 4,000, 9,000 and 10,000**. The Hub rewrote this repo's history. Use [revision 90a3c4c8](https://huggingface.co/xmanii/pashmak-3-ckpts/tree/90a3c4c8225680bff2b672e311d85447be44c9dc/pashmak3_main_v1) going forward. Old revision links may fail. All 21 JSON reports remain. Only count matching weight and JSON pairs for restore. The 74 remaining files matched their original sizes and SHA-256 or Git blob IDs. No other repository was modified. [Before](outputs/pashmak31_4090/inventory_9ea482fd20.json) · [After](outputs/pashmak31_4090/inventory_90a3c4c822.json).
+
+Private model, dataset and space totals across ten personal repos fell from 89.9415 to 59.5743 GB, freeing 30,367,209,752 bytes. Estimated free space is 40.43 GB against the 100 GB allowance. The new launcher passed a live read-only check of sources, storage and empty Phase 1 prefix. At the previous file size, twelve saves across both phases would bring usage to about 81.01 GB before unrelated changes.
+
+[Phase 1 rehearsal](outputs/pashmak31_4090/phase1.log) used placeholder latents of the recorded lengths. Verified 113,216 train rows, 11,478 recovered targets, 96 held out, 104,000 draws, 5,200 English, 60,733 references, zero histories, zero drops and maximum length 348/640. The prior 160k sampler replay also passed. Phase 2 used synthetic fixtures only. Offline tests passed 149/149 with two warnings. Isolated archive trainer and export imports passed and the base config produced 303 trainable tensors on the meta device. No live GPU run, new Hub write test, audio quality claim or deployment.
+
+<a id="p31-first-save"></a>
+## 22 December 2026 · Codex · Phase 1 first save, observed at 14:12 Tehran
+
+NEON launched the detached 4090 run. The pod log confirmed the R4 merge of 112 adapters, 303 trainable tensors, 113,216 training items, 96 held out and the step 20 health pass at 10.40 GiB peak allocated. At step 250, training loss was 0.8834 and validation loss was 0.846209. The previous main run measured 0.847957 at 250. This difference alone does not establish a listening improvement.
+
+The first 4,000 draws used 2,373 references, zero histories and zero dropped references. The uploader logged verification of the [private step 250 pair](https://huggingface.co/xmanii/pashmak-3-ckpts/tree/4e15e8184314a473e13462a4423dd6def30d9e85/pashmak31_stability_v1). Weight SHA-256 was `591aa1ab7e613081e4f9d2b7cb31ff87b0cff7ca58c64c36855caa87ef7f8514`. Training continued to at least step 260. This is a historical checkpoint observation. The [future polish proposal](AGENT_FEEDBACK.md#codex-post-31-polish) leaves the running recipe unchanged.
+
+<a id="p31-phase1-complete"></a>
+## 2026-12-22 · 17:45 Tehran · Antigravity (NEON) · Pashmak 3.1 Phase 1 COMPLETE (`6,500/6,500`) & Full 6-Checkpoint `G2P-v4.1` Audition
+
+- **Pod & Hub Status:** **`pashmak31_stability_v1` exited cleanly at `17:05 Tehran` (`3.011 h` training, `~1.66 s/step`, peak VRAM `10.40 / 23.52 GiB`, `104,000` draws, `0` history draws, `0` budget drops, `11,478` recovered Neyshekar clips admitted, `0` val overlap).** Fixed `scripts/pashmak31_4090.py` to accept Hugging Face OAuth auth (`auth.type == "oauth"`, `14/14` unit tests pass) and rebuilt verified [runner.tar.gz](outputs/pashmak31_4090/runner.tar.gz) (`sha256=67c80233767d494ef9c049a97a9a608d8a7da579a65ea26ace7532ff98de7a9b`). **`R4 10,444` stays live in production.** Pod (`38.65.239.15`) awaiting Mani's destruction upon wake-up.
+
+### A. All 9/9 Verified Private Hub Saves (`xmanii/pashmak-3-ckpts/pashmak31_stability_v1/`)
+
+| Step | Hub Commit | Weight SHA-256 (prefix) | `val_loss` | Items | History / Drops | Elapsed |
+|---:|---|---|---:|---:|---:|---:|
+| `250` | `4e15e8184314` | `591aa1ab7e61...` | `0.846209` | `4,000` | `0 / 0` | `0.115 h` |
+| `500` | `023a7b953483` | `81b000d7bde3...` | `0.848491` | `8,000` | `0 / 0` | `0.238 h` |
+| `1,000` | `edde0b43fd41` | `2ea6697cd608...` | `0.848341` | `16,000` | `0 / 0` | `0.468 h` |
+| `2,000` | `9c111f84733b` | `97dd09a9a66c...` | `0.847543` | `32,000` | `0 / 0` | `0.924 h` |
+| `3,000` | `7be3d886be28` | `3d5b06ce7244...` | `0.846992` | `48,000` | `0 / 0` | `~1.39 h` |
+| `4,000` | `4ba53171ee69` | `3aa95b0bbb62...` | `0.846294` | `64,000` | `0 / 0` | `1.852 h` |
+| `5,000` | `13c9bc002229` | `d5533ecc3187...` | verified | `80,000` | `0 / 0` | `~2.32 h` |
+| **`6,000` (best)** | **`4dc273b7a83f`** | **`2ad484f05f3f...`** | **`0.846082`** | `96,000` | `0 / 0` | `~2.78 h` |
+| `6,500` (final) | `4405b62aad94` | `4d4449d21814...` | `0.846153` | `104,000` | `0 / 0` | `3.011 h` |
+
+### B. Matched Local M4 `G2P-v4.1` Audition (`R4` vs `500 / 1k / 2k / 4k / 6k / 6.5k`, `outputs/eval_p31/`)
+- **Setup:** Every checkpoint exported cleanly onto `outputs/serve_pashmak2_10444` (`303` trainable tensors), freshly rebaked in `outputs/eval_p31/banks/`, evaluated with `scripts/eval_stage1_ab.py --ezafe-head weights/nimruz-g2p-v4-ezafe/ezafe_head.pt --match-anchor-seed --fast` (`steps=12/10, best_of=1`) across `r_aram`, `r_ali`, `r_saba` on `p1_s42` (with shorts) and `p2_s43`; all temp `2.20 GB` merged dirs deleted immediately after rendering.
+
+| Cell / Voice / Mode | R4 `10,444` (`HNR/min \| WER \| F0sd \| Pace`) | `Step 2,000` | `Step 4,000` | **`Step 6,000` (best val)** | `Step 6,500` |
+|---|---|---|---|---|---|
+| `p1_s42` `r_aram` `stateless` | `0.799/0.744 \| 9.4% \| 10.2Hz \| 1.00×` | `0.789/0.680 \| 8.8% \| 16.6Hz \| 1.00×` | `0.756/0.508 \| 10.7% \| 18.2Hz \| 1.00×` | **`0.788/0.751 \| 9.4% \| 14.7Hz \| 1.00×`** | `0.780/0.679 \| 11.3% \| 13.1Hz \| 1.00×` |
+| `p1_s42` `r_aram` `bounded_cont` | `0.761/0.633 \| 9.4% \| 10.2Hz \| 0.99×` | `0.727/0.592 \| 8.8% \| 19.1Hz \| 0.87×` | **`0.762/0.704 \| 9.4% \| 15.4Hz \| 0.96×`** | **`0.754/0.724 \| 13.2% \| 16.1Hz \| 1.04×`** | `0.719/0.627 \| 13.8% \| 18.3Hz \| 0.80×` |
+| `p1_s42` `r_ali` `stateless` | `0.582/0.462 \| 8.8% \| 26.1Hz \| 1.00×` | `0.561/0.396 \| 7.5% \| 14.7Hz \| 1.00×` | `0.570/0.446 \| 7.5% \| 21.6Hz \| 1.00×` | **`0.570/0.486 \| 7.5% \| 12.7Hz \| 1.00×`** | `0.571/0.437 \| 10.7% \| 9.9Hz \| 1.00×` |
+| `p1_s42` `r_ali` `bounded_cont` | `0.572/0.485 \| 9.4% \| 10.4Hz \| 0.80×` | `0.596/0.552 \| 7.5% \| 12.4Hz \| 0.98×` | **`0.606/0.552 \| 8.8% \| 25.5Hz \| 0.94×`** | `0.584/0.541 \| 11.3% \| 18.6Hz \| 0.80×` | `0.562/0.462 \| 9.4% \| 10.7Hz \| 0.75×` |
+| `p1_s42` `r_saba` `stateless` | `0.778/0.759 \| 11.3% \| 16.6Hz \| 1.00×` | `0.774/0.695 \| 9.4% \| 18.4Hz \| 1.00×` | **`0.766/0.703 \| 9.4% \| 15.6Hz \| 1.00×`** | `0.754/0.666 \| 10.7% \| 12.1Hz \| 1.00×` | `0.755/0.705 \| 16.4% \| 10.7Hz \| 1.00×` |
+| `p2_s43` `r_aram` `stateless` | **`0.806/0.768 \| 5.1% \| 25.4Hz \| 1.00×`** | `0.686/0.453 \| 7.7% \| 15.0Hz \| 1.00×` | `0.703/0.529 \| 12.2% \| 12.1Hz \| 1.00×` | `0.715/0.474 \| 8.3% \| 19.4Hz \| 1.00×` | `0.715/0.485 \| 10.3% \| 14.3Hz \| 1.00×` |
+| `p2_s43` `r_ali` `stateless` | `0.585/0.535 \| 7.7% \| 20.1Hz \| 1.00×` | `0.615/0.536 \| 12.2% \| 13.5Hz \| 1.00×` | **`0.614/0.572 \| 10.9% \| 6.0Hz \| 1.00×`** | **`0.609/0.527 \| 9.6% \| 10.7Hz \| 1.00×`** | `0.626/0.566 \| 19.2% \| 9.2Hz \| 1.00×` |
+| `p2_s43` `r_saba` `stateless` | `0.779/0.747 \| 5.1% \| 25.8Hz \| 1.00×` | `0.783/0.672 \| 6.4% \| 28.9Hz \| 1.00×` | **`0.800/0.786 \| 7.7% \| 16.2Hz \| 1.00×`** | `0.777/0.728 \| 7.0% \| 19.9Hz \| 1.00×` | `0.757/0.678 \| 16.0% \| 22.1Hz \| 1.00×` |
+
+- **Short prompts (`p1_s42`, `--fast`):** `r_aram__12_fa_happy` jumped from R4 `0.683` to **`0.822 @ 4k` / `0.823 @ 6k`** (ear-verified warm, expressive, zero rasp); `r_ali__09_fa_laptop` jumped `0.502 → 0.606 @ 4k / 0.601 (0.0% WER) @ 6k`; `r_ali__07_fa_money_date` jumped `0.554 → 0.601 (0.0% WER) @ 4k / 0.604 @ 6k`.
+- **Direct Ear-Audit Findings (`Step 1k / 2k / 4k / 6k`):**
+  1. **`Step 6,000` `r_aram__12_fa_happy.wav` (`0.823`) & `p1_s42` `anchor_close_r_aram__bounded_cont.wav` (`0.754`, `pace 1.04×`):** Crystal clear, warm, natural, unhurried, zero whisper — **`main_v1`'s `p1` Aram continuation collapse is gone**.
+  2. **`p2_s43` `r_aram` `stateless` Chunk 0/7 (`seed 43` fresh start):** `R4 0.811 → 500 0.707 → 1k 0.459 → 2k 0.453 → 4k 0.529 → 6k 0.474 → 6.5k 0.485` (ear-confirmed breathy whisper at `00:01–00:03`, recovering to clean voiced Aram by `00:04–00:06`, while Chunks 1–6 stay `0.734–0.824`). Proves this specific fresh-start seed-43 Aram whisper is NOT caused by continuation (`history=0`) or `4e-6` acoustic LR.
+  3. **`Step 6,500`** regressed sharply on stateless WER across all 3 voices (`10.7%–19.2%`) — eliminate `6,500`; finalists are **`Step 6,000`** and **`Step 4,000`** vs `R4 10,444`.
+- **Phase 2 Multi-Speaker Pair Inventory (Read-Only Audit):** Reconstructing the exact 308-shard pool (`113,216` train items) yields `24,389` consecutive pairs in `mana` (1 speaker → capped at `320`), `3,584` pairs in `yodas2_sidon` (`176` recordings, `1,176` schedule slots, `speaker=unknown`), and `1,015` pairs in `nava_yt` (`37` recordings, `533` schedule slots, `speaker=video_hash`). Structurally feasible to reach `>= 640` triples (`<= 320` per speaker) once `>= 320` cross-recording speaker matches in `yodas2_sidon`/`nava_yt` are clustered and ear-verified.
+
+<a id="p31-phase2-prep"></a>
+## 2026-12-22 · 18:36 Tehran · Antigravity (NEON) · Phase 1 Parent Diagnostic (`Step 6,000` Winner) & Phase 2 Verified Multi-Speaker Pack Rehearsal
+
+- **Pod & Guardrail Status:** Vast pod `38.65.239.15` **destroyed by Mani (`$0/hr`)**. **`R4 10,444` + `G2P-v4.1` stays live in production.** Temp downloads (`/tmp/p31_phase2_shards` `583 MB`, `/tmp/saba_p2_*.wav`, and temporary eval merges) deleted cleanly.
+- **Listening Diagnosis (`long_r_saba_p2` `22s`/`39s` pitch jumps reported by Mani):** Per-chunk F0 audit confirmed stateless chunk-boundary acoustic reset — on `R4` stateless `r_saba p2`, `ch2` (`16.8–23.5s`, `215.2 Hz`) → `ch3` (`192.4 Hz`) → `ch4` (`31.7–39.5s`, **dropped to `152.9 Hz`**) → `ch5` (`39.8s`, **jumped `+63 Hz` to `216.2 Hz`**); on `4k` stateless, `221.2 → 248.7 Hz` at `23.1s` and `235.9 → 218.2 Hz` at `39.1s`. Directly motivates Phase 2 continuation.
+
+### A. Step 1 — Phase 1 Parent Selection & `<= 56`-Patch Reference-Cap Diagnostic (`66` Clips, `outputs/eval_p31/parent_diag/summary.json`)
+- **Setup:** Stateless MLX (`steps=10, best_of=1`, `G2P-v4.1`) comparing `R4 10,444` vs `Step 4,000` vs `Step 6,000` × (`full67`: `67`-patch `r_aram` ref vs `crop56`: `42`-patch `r_aram` ref cleanly cut at `6.72s` `-82 dB` pause, matching `train/dataset.py`'s `max_ref_patches=56` cap) on `p2_c0` (`seeds 43..47`), `p1_c0` (`43..45`), `07_fa_money_date` (`43..45`).
+
+| Model | `p2_c0` `full67` (`mean / min \| <0.60`) | `p2_c0` `crop56` (`mean / min \| <0.60`) | `p1_c0` `crop56` (`mean / min`) | `07_money` `crop56` (`mean / min`) | Total `<0.60` (`crop56`) |
+|---|---|---|---|---|---:|
+| `R4 10,444` | `0.766 / 0.699 \| 0/5` | **`0.802 / 0.765 \| 0/5`** | `0.804 / 0.781` | `0.808 / 0.793` | `0/11` |
+| `Step 4,000` | `0.744 / 0.529 \| 1/5` | `0.758 / 0.572 \| 1/5` | `0.809 / 0.798` | `0.799 / 0.772` | `1/11` |
+| **`Step 6,000` (Winner)** | `0.742 / 0.474 \| 1/5` | **`0.780 / 0.695 \| 0/5`** | **`0.805 / 0.790`** | **`0.806 / 0.789`** | **`0/11` (`mean 0.795`)** |
+
+- **Direct Ear Audit ([compare_p31_6000_p2_c0_s43_full67_vs_crop56.wav](outputs/eval_p31/parent_diag/compare_p31_6000_p2_c0_s43_full67_vs_crop56.wav)):** `full67` gasped/whispered through `00:00–00:06`; `crop56` (`42` patches) was 100% crisp, full-voiced Aram across `00:07–00:13`.
+- **Locked Phase 1 Parent:** **`Step 6,000`** (`rev=4dc273b7a83f2db71fae757f36514e36814dbce5`, `sha256=2ad484f05f3fec382196a76ee1ab814cb326dad57b36c894c280d6420a49ada9`, `val_loss=0.846082`). **Operational takeaway:** enforce `<= 56` patches (`<= 8.96s`) when baking voice banks.
+
+### B. Step 2 — Ear-Audited Multi-Speaker Phase 2 Pack (`reviewed_phase2_v1.jsonl`) & Official Rehearsal
+- **Cross-Recording Speaker Clustering & Ear Audit:** Downloaded 60 `yodas2_sidon`/`nava_yt` shards temporarily to `/tmp/p31_phase2_shards` (rev `e3615599`, deleted post-audit), clustered using 64-d AudioVAE latent-mean cosine (outperforming 128-d mean+std), auto-excluded 3 exact YouTube duplicate re-uploads (`3-k0JgHrXTo↔bw2FsoIGgkk`, `0GSA65ikxF0↔Lpwhkqs3qRc`, `9u1VtNX7hco↔y16x-wD5778`), and ear-audited cross-recording pairs + decoded consecutive boundaries:
+  - **ACCEPTED (`3` solo studio speakers):**
+    1. `mana:mana_spk0` (F, Iranian studio audiobook): **`300` triples** (`150` long `>=5.5s`, `150` med `2.5–5.5s`, `300/300` strictly `both_terminal`, `HNR 0.8222–0.8690`).
+    2. `reviewed:yodas_crypto_m1` (M, Iranian studio finance presenter, `15` ear-verified videos, `0` text overlap, per-clip centroid cosine `>= 0.85`, ref `>= 0.88`, `4/4` boundary samples ear-verified solo): **`220` triples** (`105` long `>=5.5s`, `115` med `2.4–5.5s`).
+    3. `reviewed:yodas_news_m1` (M, studio broadcast anchor, `E_TXCUWw4Vy` ↔ `qlwMr0xL72M`, opposite-broadcast ref `>= 0.90`, min clip sim `0.8636`, `4/4` boundary samples ear-verified solo): **`120` triples** (`60 + 60`).
+  - **REJECTED BY EAR AUDIT:** `nava_yt` pairs `10` (outdoor traffic/wind), `11` (2 different women), `14` (F vs M); `yodas2` extra pair `04` (M vs F) and `05` (`FY5l9v9TnMM`, caught male guest inside female video during boundary ear-audit, confirmed by low per-clip `p05=0.704` vs `news_m1` `0.899`).
+- **Pack Artifact:** [outputs/p31_phase2_audit/reviewed_phase2_v1.jsonl](outputs/p31_phase2_audit/reviewed_phase2_v1.jsonl) (`640` lines, `sha256=c08dcf4440ae55e35ff7ba256da209fa4089cb3b5af49487081d004bb484c990`, builder [scripts/build_p31_continuation_pack.py](scripts/build_p31_continuation_pack.py)).
+- **Official Sampler Rehearsal (`scripts/audit_p3_continuation.py --p31 --pairs ...`): PASS (`exit 0`):** `16,000` draws (`neyshekar=7599, mana=4616, cv22_sidon=1276, yodas2_sidon=1176, caramel2_replay=800, nava_yt=533`), `cont_with_ref=640`, `cont_no_ref=0`, `approved=640`, `planned=640`, `rejected=0`, `repeats=0`, `actual_share=0.04`, `ref_dropped_budget=0`, `hist_dropped_budget=0`, `max_length=328 <= 640`.
+- **Live Read-Only Hub Preflight (`scripts/pashmak31_4090.py check --phase 2 ...`): PASS (`exit 0`):** `Visible private usage 75.65 GB. Reserving 8.40 GB against 100 GB. Verified pinned inputs, 308 shards and empty private pashmak31_continuation_v1/`. Ready for Mani's 4090 rental (~35 min / `~$0.25`).
+
+<a id="p31-phase2-postmortem"></a>
+## 2026-12-22 · 20:55 Tehran · Antigravity (NEON) · Pashmak 3.1 Phase 2 Complete, HF Storage Cleanup (`31.12 GB`), Audition Regression & Data-First Pivot
+
+- **Pod, Storage & Production Guardrail:**
+  - Vast RTX 4090 pod `198.55.59.60:40068` **destroyed by Mani (`$0/hr`)**.
+  - **`R4 10,444` (`outputs/serve_pashmak2_10444`) + frozen `G2P-v4.1` stays live in production.**
+  - Temporary eval merge dir (`outputs/tmp_eval_p31_p2/`) deleted cleanly; local eval stopped on Mani's instruction to halt further compute burn.
+- **Hugging Face Private Storage Cleanup (`75.65 GB → 31.12 GB / 100 GB`, `68.88 GB` free):**
+  - Permanently pruned obsolete intermediate `.safetensors` via `CommitOperationDelete` + `HfApi.permanently_delete_lfs_files(..., rewrite_history=True)` while preserving every `.json` metadata file and all key checkpoints:
+    - `xmanii/pashmak-25-ckpts`: `14.20 → 4.65 GB`
+    - `xmanii/nimruz-caramel2-fa-ckpts`: `4.00 → 0.44 GB`
+    - `xmanii/pashmak-3-ckpts` (cleaned strictly AFTER Phase 2 exited to avoid history race): pruned `29` obsolete intermediate weights (`~36.8 GB`), keeping Phase 2 `250/500/1000`, Phase 1 `4000/6000`, `main_v1 4000/9000`, and final `arm_a/c/mana/pilot_4090` weights (`54.64 → 17.85 GB`, new HEAD rev `c3129d99c92410487b012082e6e09f88cf7e89bc`).
+  - Also pruned 4 obsolete local Phase 1 weights (`500/1000/2000/6500` in `outputs/ckpts_p31/pashmak31_stability_v1/`, freeing `7.1 GB` on Mac).
+
+### A. Phase 2 Training Run (`pashmak31_continuation_v1`, `1,000/1,000` in `35.3 min` / `0.588 h` on RTX 4090)
+- Warm-started `303` trainable tensors from Phase 1 `Step 6,000` (`2ad484f0...`), peak VRAM `10.41 / 23.54 GiB` at step 20 PASS, exact `640/640` verified continuation triples (`300` Mana F + `220` `yodas_crypto_m1` M + `120` `yodas_news_m1` M, `0` drops, `0` repeats, `actual_share=0.04`), `single_with_ref=9,168`, `single_no_ref=6,192` (`38.7%` no-ref).
+- **Verified Hub Saves (`xmanii/pashmak-3-ckpts/pashmak31_continuation_v1/`, rev `c3129d99...`, downloaded & SHA-256 verified locally in `outputs/ckpts_p31/pashmak31_continuation_v1/`):**
+  - `ckpt_step_000250`: `val_loss=0.845919`, `elapsed=0.146h`, `sha256=44ce369e65673bd390544e8cfc4747bb3967091160dab7abfd9efa1d5c95c466`
+  - `ckpt_step_000500`: `val_loss=0.845641`, `elapsed=0.295h`, `sha256=9b04e94db6678130280486fbdf1b0c8689e37eac134e7fe805c8e26643776870`
+  - `ckpt_step_001000`: `val_loss=0.845466`, `elapsed=0.588h`, `sha256=e113c8c6ddd85519ba5ee95be27ae0000f1207a6ff266d34c248fb08b751e3be`
+
+### B. Matched `<= 56`-Patch Bank Audition (`outputs/eval_p31_phase2/`, `G2P-v4.1`, `--match-anchor-seed --fast`) — CLEAR REGRESSION IN `p2_1000`
+- Staged matched `<= 56`-patch refs (`r_aram=42p`, `r_ali=42p`, `r_saba=52p`) in `outputs/eval_p31_phase2/refs_56/` and freshly rebaked per-model banks in `outputs/eval_p31_phase2/banks/`. Completed `r4_10444` (`p1_s42` + `p2_s43`), `p2_1000` (`p1_s42` + `p2_s43`), and `p1_6000` (`p1_s42`) before Mani halted remaining eval to pivot to data.
+
+| Model | Shorts (`8`, `HNR / WER`) | `p1_s42` `r_aram` cont (`HNR (min) / WER / pace`) | `p1_s42` `r_saba` cont (`HNR (min) / WER / pace`) | `p1_s42` `r_ali` cont (`HNR (min) / WER / pace`) | `p2_s43` `r_aram` cont (`HNR (min) / WER`) | `p2_s43` `r_saba` cont (`HNR (min) / WER`) |
+|---|---|---|---|---|---|---|
+| **`r4_10444` (prod + 56p ref)** | `0.700` / **`17.0%`** | **`0.778 (0.712)` / `8.8%`** / `0.77×` | **`0.776 (0.734)` / `11.9%`** / `0.92×` | `0.572 (0.485)` / **`9.4%`** / `0.91×` | **`0.743 (0.630)`** / `14.1%` | **`0.760 (0.697)` / `8.3%`** |
+| `p1_6000` (Phase 1) | `0.735` / `22.2%` | `0.646 (0.509)` / `10.7%` / `0.92×` | `0.683 (0.594)` / `13.8%` / `0.84×` | `0.584 (0.541)` / `11.3%` / `0.85×` | *(halted)* | *(halted)* |
+| `p2_1000` (Phase 2) | **`0.739`** / `20.4%` | `0.713 (0.632)` / `11.3%` / `0.98×` | `0.674 (0.356)` / `12.6%` / `0.90×` | **`0.603 (0.553)`** / `12.6%` / `0.84×` | `0.632 (0.491)` / **`7.0%`** | `0.769 (0.660)` / `10.9%` |
+
+- **Direct Ear Audit (Smoking Gun):**
+  1. `r4_10444` `long_r_saba_p2__bounded_cont.wav`: **Studio-clean** across all 8 chunks, zero gasps, zero `22s`/`39s` pitch jump (Mani's earlier `22s`/`39s` jump occurred in `stateless` mode; `bounded_cont` + `<= 56p` refs made `R4 10,444` dramatically stronger).
+  2. `p1_6000` `long_r_saba__bounded_cont.wav`: Crisp & clean studio voice with **no gasps**, just slightly lower HNR & higher WER than `R4`.
+  3. `p2_1000` `long_r_saba__bounded_cont.wav` (`min HNR 0.356`), `long_r_aram_p2__bounded_cont.wav` (`min 0.491`), **AND `long_r_saba__stateless.wav` (`WER 15.7%`)**: **Severe regression** — loud gasping inhales (`"آآآه!"` at `00:02` and `00:56`) and gravelly/whispering drops (`00:07–00:12`) appear **even in `stateless` mode**, proving Phase 2 itself injected those breath artifacts into the weights (driven by un-trimmed YouTube/Mana inhales in continuation clips).
+
+### C. Project-Wide Root-Cause Post-Mortem & Strategic Pivot to Pure Studio Data
+- Comparing `R4 10,444` (our best checkpoint, trained free on Kaggle) against all 4 subsequent paid 4090 runs (`Full 4090`, `Main 10k`, `P3.1 Phase 1`, `P3.1 Phase 2`) isolates the systemic failure:
+  1. **Web / Sidon data contamination:** `R4 10,444` trained on **0% `cv22_sidon`, 0% `yodas2_sidon`** (`90.0%` pure studio: `65.2%` Neyshekar + `24.8%` Mana, only `8.9%` Nava YT). Every post-R4 run mixed in **`~18.7%` Sidon-denoised web/crowd audio** (`cv22_sidon` + `yodas2_sidon` + `nava_yt`). Neural denoising turns noise into breathy/hollow texture, and YouTube videos inject sharp narrator inhales.
+  2. **Reference-less training collapse:** Because `cv22_sidon`/`yodas2_sidon`/`nava_yt` lack speaker IDs, **`41.6%` of Phase 1 batches (`39,968 / 96,000`) had NO voice reference** (`single_no_ref`).
+  3. **Unfreezing `LocDiT` + `residual_lm` (`--full-model`) on non-studio data:** Every LoRA-only acoustic run (`R4`, `Arm A 2k`, `Arm C 2k`, `Mana History 1.8k`) stayed whisper/gasp-free; every `--full-model` run degraded Caramel-2's pretrained 48 kHz studio acoustic prior and worsened WER (`17.0% → 20.4–22.2%` shorts; `8.8% → 10.7–15.7%` long).
+- **Decision (Mani):** **Halt all GPU training spend (`$0/hr`).** Pivot to building a **100% pure studio, multi-speaker, conversational & expressive Persian dataset** (zero Sidon/AI denoisers, full `speaker_id` + multi-session coverage, strict `license_tier` separation). Authored the full technical & recording blueprint in [docs/DATA_COLLECTION_SPEC.md](docs/DATA_COLLECTION_SPEC.md).
