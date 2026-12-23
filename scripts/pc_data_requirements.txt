@@ -11,3 +11,5 @@ safetensors>=0.4.5
 einops>=0.8.0
 cmudict>=1.0.32
 pytest>=8.0.0
+fastapi>=0.115.0
+uvicorn>=0.32.0

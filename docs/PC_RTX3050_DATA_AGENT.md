@@ -115,6 +115,12 @@ Recommended `--asr-batch` by RTX 3050 variant:
 
 ## 5. Standard Batch Workflow (Repeat for Every Batch `batch01`, `batch02`, …)
 
+0. **(Optional) Launch Interactive Studio Scout Web UI (`http://127.0.0.1:8787`):**
+   ```bash
+   python scripts/studio_scout_app.py
+   ```
+   Opens a local dark browser UI to scan Archive.org CC-BY/CC0/PD & Persian RSS feeds, paste any RSS/MP3 URL, run an instant **20-second middle-sample Studio QA check** (48 kHz bandwidth, periodicity, HNR, SNR, M/F gender + inline `<audio>` player), copy a Persian creator license outreach email, and **1-click download directly into `podcast-data/`** (auto-registering in `sources.csv`).
+
 1. **Drop raw studio audio** (`>= 44.1 kHz`, `>= 128 kbps`, dry solo/clean podcasts or `48 kHz` WAV recordings) into `podcast-data/` (or `podcast-data/batch02/`).
 
 2. **Initialize / update `sources.csv`:**
