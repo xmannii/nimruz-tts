@@ -483,65 +483,74 @@ def _probe_audio_url(url: str, sample_sec: int = 20) -> dict[str, Any]:
     }
 
 
-def _session_fit(mins: float) -> float:
-    """Prefer ~30-50 min sessions so two files land near the 30-90 min spec."""
-    if mins <= 0:
-        return 0.0
-    if 28.0 <= mins <= 52.0:
-        return 28.0 - abs(mins - 40.0) * 0.35
-    if 20.0 <= mins < 28.0 or 52.0 < mins <= 70.0:
-        return 12.0 - abs(mins - 40.0) * 0.15
-    if 12.0 <= mins < 20.0 or 70.0 < mins <= 90.0:
-        return 4.0
-    return 0.0
+SUGGEST_NOTE = (
+    "Suggested 4–6 studio PASS sessions (~3–6 h) from this show; "
+    "aim for 10–15+ distinct hosts overall, balanced M/F; "
+    "trainer caps per-speaker share automatically"
+)
+SUGGEST_MIN_MINUTES = 180.0
+SUGGEST_SWEET_MINUTES = 240.0
+SUGGEST_TARGET_MINUTES = 300.0
+SUGGEST_MAX_MINUTES = 360.0
+SUGGEST_MAX_EPISODES = 6
+PROBE_BATCH = 16
 
 
-def _pair_total_fit(total: float) -> float:
-    if 55.0 <= total <= 90.0:
-        return 36.0 - abs(total - 75.0) * 0.25
-    if 40.0 <= total < 55.0 or 90.0 < total <= 105.0:
-        return 14.0
-    if 30.0 <= total < 40.0:
-        return 6.0
-    return -25.0
+def _spread_order(n: int) -> list[int]:
+    """Visit first, last, then midpoints so picks span the episode list."""
+    if n <= 0:
+        return []
+    order: list[int] = []
+    seen: set[int] = set()
+
+    def add(i: int) -> None:
+        if 0 <= i < n and i not in seen:
+            seen.add(i)
+            order.append(i)
+
+    add(0)
+    add(n - 1)
+    queue = [(0, n - 1)]
+    while queue:
+        a, b = queue.pop(0)
+        mid = (a + b) // 2
+        add(mid)
+        if mid - a > 1:
+            queue.append((a, mid))
+        if b - mid > 1:
+            queue.append((mid, b))
+    for i in range(n):
+        add(i)
+    return order
 
 
 def _suggest_episodes(episodes: list[dict[str, Any]], license_status: str = "") -> dict[str, Any]:
-    """Pick a small diverse set: studio PASS, 2 sessions, ~30-90 min, not the whole show."""
-    ranked: list[dict[str, Any]] = []
+    """Pick studio PASS sessions: all if 1-3 exist, else 4-6 spread episodes totaling ~3-6 h."""
+    pool: list[dict[str, Any]] = []
     for i, ep in enumerate(episodes):
         if ep.get("downloaded"):
             continue
         probe = ep.get("probe") or {}
         verdict = str(probe.get("verdict") or "")
-        if verdict not in ("PASS", "BORDERLINE"):
+        if verdict != "PASS":
             continue
         mins = float(ep.get("minutes") or probe.get("minutes") or 0.0)
         if mins and mins < 8.0:
             continue
         gender = str(probe.get("gender") or "U")
-        score = 0.0
-        reasons: list[str] = []
-        if verdict == "PASS":
-            score += 50
-            reasons.append("studio PASS")
-        else:
-            score += 12
-            reasons.append("borderline, only if needed")
+        score = 50.0
+        reasons: list[str] = ["studio PASS"]
         if gender == "F":
             score += 20
             reasons.append("female voice for balance")
         elif gender == "M":
             score += 14
             reasons.append("male studio voice")
-        fit = _session_fit(mins)
-        score += fit
-        if fit >= 12:
-            reasons.append("session length near 30-50 min")
         if license_status == "ALLOW_CC_COMMERCIAL":
             score += 10
             reasons.append("CC-safe license")
-        ranked.append({
+        reasons.append("spread across episode list")
+        pool.append({
             "index": i,
             "score": round(score, 2),
             "minutes": mins,
@@ -550,32 +559,44 @@ def _suggest_episodes(episodes: list[dict[str, Any]], license_status: str = "") 
             "reasons": reasons,
             "title": ep.get("title") or "",
         })
-    ranked.sort(key=lambda r: (r["verdict"] == "PASS", r["score"], -abs((r["minutes"] or 40.0) - 40.0)), reverse=True)
-    pool = [r for r in ranked if r["verdict"] == "PASS"] or ranked
     picks: list[dict[str, Any]] = []
-    if len(pool) == 1:
-        picks = [pool[0]]
-    elif len(pool) >= 2:
-        best_pair: tuple[dict[str, Any], dict[str, Any]] | None = None
-        best_score = -1e9
-        for i, a in enumerate(pool):
-            for b in pool[i + 1:]:
-                total = float(a["minutes"] or 0.0) + float(b["minutes"] or 0.0)
-                pair_score = float(a["score"]) + float(b["score"]) + _pair_total_fit(total)
-                if a["gender"] in ("M", "F") and b["gender"] in ("M", "F") and a["gender"] != b["gender"]:
-                    pair_score += 8
-                if pair_score > best_score:
-                    best_score = pair_score
-                    best_pair = (a, b)
-        if best_pair:
-            picks = [best_pair[0], best_pair[1]]
+    if len(pool) <= 3:
+        picks = list(pool)
+    else:
+        total = 0.0
+        for idx in _spread_order(len(pool)):
+            cand = pool[idx]
+            mins = float(cand["minutes"] or 0.0)
+            if len(picks) >= SUGGEST_MAX_EPISODES:
+                break
+            if len(picks) >= 4 and total >= SUGGEST_SWEET_MINUTES:
+                break
+            if picks and total + mins > SUGGEST_MAX_MINUTES:
+                if len(picks) >= 4 or total >= SUGGEST_SWEET_MINUTES:
+                    break
+                continue
+            picks.append(cand)
+            total += mins
+            if len(picks) >= SUGGEST_MAX_EPISODES:
+                break
+            if len(picks) >= 4 and total >= SUGGEST_TARGET_MINUTES:
+                break
+        if len(picks) < 4:
+            picked = {p["index"] for p in picks}
+            for cand in pool:
+                if cand["index"] in picked:
+                    continue
+                mins = float(cand["minutes"] or 0.0)
+                if picks and total + mins > SUGGEST_MAX_MINUTES and total >= SUGGEST_MIN_MINUTES:
+                    continue
+                picks.append(cand)
+                picked.add(cand["index"])
+                total += mins
+                if len(picks) >= 4 or len(picks) >= SUGGEST_MAX_EPISODES:
+                    break
+    picks.sort(key=lambda p: p["index"])
     total = sum(float(p["minutes"] or 0.0) for p in picks)
-    note = (
-        "Suggested 2 sessions from this show, about 30-90 min total, studio PASS first. "
-        "The spec wants many speakers, not every episode of one show."
-    )
-    if not picks:
-        note = "No studio PASS files yet. Auto-scan quality first; rejects stay unselected."
+    note = SUGGEST_NOTE if picks else "No studio PASS files yet. Auto-scan quality first; rejects stay unselected."
     return {
         "indexes": [p["index"] for p in picks],
         "picks": picks,
@@ -584,7 +605,7 @@ def _suggest_episodes(episodes: list[dict[str, Any]], license_status: str = "") 
     }
 
 
-def _sample_probe_targets(episodes: list[dict[str, Any]], limit: int = 10) -> list[str]:
+def _sample_probe_targets(episodes: list[dict[str, Any]], limit: int = PROBE_BATCH) -> list[str]:
     pending = [ep for ep in episodes if ep.get("audio_url") and not ep.get("probe")]
     if len(pending) <= limit:
         return [ep["audio_url"] for ep in pending]
@@ -659,7 +680,7 @@ class BatchDownloadReq(BaseModel):
 class ProbeBatchReq(BaseModel):
     urls: list[str]
     key: str = ""
-    limit: int = 10
+    limit: int = 16
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -760,7 +781,7 @@ def api_archive_files(req: ArchiveReq) -> dict[str, Any]:
         "episodes": files,
         "total_minutes": round(sum(float(f.get("minutes") or 0.0) for f in files), 1),
         "suggestion": _suggest_episodes(files, "ALLOW_CC_COMMERCIAL"),
-        "probe_targets": _sample_probe_targets(files, 10),
+        "probe_targets": _sample_probe_targets(files, PROBE_BATCH),
     }
 
 
@@ -779,7 +800,7 @@ def api_rss_episodes(req: RssReq) -> dict[str, Any]:
         ep["downloaded"] = _existing_download(ep["audio_url"], downloads)
     data["total_minutes"] = round(sum(float(ep.get("minutes") or 0.0) for ep in data["episodes"]), 1)
     data["suggestion"] = _suggest_episodes(data["episodes"], data.get("license_status") or "")
-    data["probe_targets"] = _sample_probe_targets(data["episodes"], 10)
+    data["probe_targets"] = _sample_probe_targets(data["episodes"], PROBE_BATCH)
     return data
 
 
@@ -798,7 +819,7 @@ def api_probe(req: ProbeReq) -> dict[str, Any]:
 @app.post("/api/probe/batch")
 def api_probe_batch(req: ProbeBatchReq) -> dict[str, Any]:
     urls = []
-    for raw in req.urls[: max(1, min(req.limit, 12))]:
+    for raw in req.urls[: max(1, min(req.limit, 20))]:
         urls.append(_validate_http_url(raw))
     state = _load_state()
     probes = state.setdefault("probes", {})
@@ -1451,62 +1472,81 @@ async function downloadSelected(cacheKey, parentKey, btn) {
   await downloadBatch(selectedEpisodePayloads(cacheKey, parentKey), btn);
 }
 
-function sessionFit(mins) {
-  if (!mins) return 0;
-  if (mins >= 28 && mins <= 52) return 28 - Math.abs(mins - 40) * 0.35;
-  if ((mins >= 20 && mins < 28) || (mins > 52 && mins <= 70)) return 12 - Math.abs(mins - 40) * 0.15;
-  if ((mins >= 12 && mins < 20) || (mins > 70 && mins <= 90)) return 4;
-  return 0;
-}
-function pairTotalFit(total) {
-  if (total >= 55 && total <= 90) return 36 - Math.abs(total - 75) * 0.25;
-  if ((total >= 40 && total < 55) || (total > 90 && total <= 105)) return 14;
-  if (total >= 30 && total < 40) return 6;
-  return -25;
+const SUGGEST_NOTE = 'Suggested 4–6 studio PASS sessions (~3–6 h) from this show; aim for 10–15+ distinct hosts overall, balanced M/F; trainer caps per-speaker share automatically';
+function spreadOrder(n) {
+  if (n <= 0) return [];
+  const order = [];
+  const seen = new Set();
+  const add = (i) => { if (i >= 0 && i < n && !seen.has(i)) { seen.add(i); order.push(i); } };
+  add(0); add(n - 1);
+  const queue = [[0, n - 1]];
+  while (queue.length) {
+    const [a, b] = queue.shift();
+    const mid = Math.floor((a + b) / 2);
+    add(mid);
+    if (mid - a > 1) queue.push([a, mid]);
+    if (b - mid > 1) queue.push([mid, b]);
+  }
+  for (let i = 0; i < n; i++) add(i);
+  return order;
 }
 function suggestFromEpisodes(episodes, licenseStatus) {
-  const ranked = [];
+  const pool = [];
   (episodes || []).forEach((ep, i) => {
     if (ep.downloaded) return;
     const probe = ep.probe || {};
     const verdict = probe.verdict || '';
-    if (verdict !== 'PASS' && verdict !== 'BORDERLINE') return;
+    if (verdict !== 'PASS') return;
     const mins = Number(ep.minutes || probe.minutes || 0);
     if (mins && mins < 8) return;
     const gender = probe.gender || 'U';
-    let score = verdict === 'PASS' ? 50 : 12;
-    const reasons = [verdict === 'PASS' ? 'studio PASS' : 'borderline, only if needed'];
+    let score = 50;
+    const reasons = ['studio PASS'];
     if (gender === 'F') { score += 20; reasons.push('female voice for balance'); }
     else if (gender === 'M') { score += 14; reasons.push('male studio voice'); }
-    const fit = sessionFit(mins);
-    score += fit;
-    if (fit >= 12) reasons.push('session length near 30-50 min');
     if (licenseStatus === 'ALLOW_CC_COMMERCIAL') { score += 10; reasons.push('CC-safe license'); }
-    ranked.push({ index:i, score, minutes:mins, gender, verdict, reasons, title: ep.title || '' });
+    reasons.push('spread across episode list');
+    pool.push({ index:i, score, minutes:mins, gender, verdict, reasons, title: ep.title || '' });
   });
-  ranked.sort((a,b) => (b.verdict === 'PASS') - (a.verdict === 'PASS') || b.score - a.score || Math.abs(a.minutes-40) - Math.abs(b.minutes-40));
-  const pool = ranked.filter(r => r.verdict === 'PASS');
-  const use = pool.length ? pool : ranked;
   let picks = [];
-  if (use.length === 1) picks = [use[0]];
-  else if (use.length >= 2) {
-    let best = -1e9;
-    for (let i = 0; i < use.length; i++) {
-      for (let j = i + 1; j < use.length; j++) {
-        const a = use[i], b = use[j];
-        const total = (a.minutes || 0) + (b.minutes || 0);
-        let pairScore = a.score + b.score + pairTotalFit(total);
-        if ((a.gender === 'M' || a.gender === 'F') && (b.gender === 'M' || b.gender === 'F') && a.gender !== b.gender) pairScore += 8;
-        if (pairScore > best) { best = pairScore; picks = [a, b]; }
+  let total = 0;
+  if (pool.length <= 3) {
+    picks = pool.slice();
+  } else {
+    for (const idx of spreadOrder(pool.length)) {
+      if (picks.length >= 6) break;
+      if (picks.length >= 4 && total >= 240) break;
+      const cand = pool[idx];
+      const mins = cand.minutes || 0;
+      if (picks.length && total + mins > 360) {
+        if (picks.length >= 4 || total >= 240) break;
+        continue;
+      }
+      picks.push(cand);
+      total += mins;
+      if (picks.length >= 6) break;
+      if (picks.length >= 4 && total >= 300) break;
+    }
+    if (picks.length < 4) {
+      const picked = new Set(picks.map(p => p.index));
+      for (const cand of pool) {
+        if (picked.has(cand.index)) continue;
+        const mins = cand.minutes || 0;
+        if (picks.length && total + mins > 360 && total >= 180) continue;
+        picks.push(cand);
+        picked.add(cand.index);
+        total += mins;
+        if (picks.length >= 4 || picks.length >= 6) break;
       }
     }
   }
-  const total = picks.reduce((s, p) => s + (p.minutes || 0), 0);
+  picks.sort((a, b) => a.index - b.index);
+  total = picks.reduce((s, p) => s + (p.minutes || 0), 0);
   return {
     indexes: picks.map(p => p.index),
     picks,
     suggested_minutes: Math.round(total * 10) / 10,
-    note: picks.length ? 'Suggested 2 sessions from this show, about 30-90 min total, studio PASS first. The spec wants many speakers, not every episode of one show.' : 'No studio PASS files yet. Auto-scan quality first; rejects stay unselected.',
+    note: picks.length ? SUGGEST_NOTE : 'No studio PASS files yet. Auto-scan quality first; rejects stay unselected.',
   };
 }
 
@@ -1515,7 +1555,7 @@ async function autoScanShow(cacheKey, parentKey, btn) {
   if (!data) return;
   const urls = data.probe_targets && data.probe_targets.length
     ? data.probe_targets
-    : data.episodes.filter(ep => ep.audio_url && !ep.probe).slice(0, 10).map(ep => ep.audio_url);
+    : data.episodes.filter(ep => ep.audio_url && !ep.probe).slice(0, 16).map(ep => ep.audio_url);
   if (!urls.length) {
     data.suggestion = suggestFromEpisodes(data.episodes, (DATA.items.find(x => x.key === parentKey)||{}).license_status);
     render();
@@ -1524,7 +1564,7 @@ async function autoScanShow(cacheKey, parentKey, btn) {
   if (btn) btn.disabled = true;
   toast(`Auto-scanning quality on ${urls.length} files...`);
   try {
-    const r = await fetch('/api/probe/batch', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({urls, key:parentKey, limit:10}) });
+    const r = await fetch('/api/probe/batch', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({urls, key:parentKey, limit:16}) });
     if (!r.ok) throw new Error(await r.text());
     const out = await r.json();
     const byUrl = {};
@@ -1536,10 +1576,10 @@ async function autoScanShow(cacheKey, parentKey, btn) {
         ep.minutes = ep.probe.minutes || ep.minutes;
       }
     });
-    data.probe_targets = data.episodes.filter(ep => ep.audio_url && !ep.probe).slice(0, 10).map(ep => ep.audio_url);
+    data.probe_targets = data.episodes.filter(ep => ep.audio_url && !ep.probe).slice(0, 16).map(ep => ep.audio_url);
     data.suggestion = suggestFromEpisodes(data.episodes, (DATA.items.find(x => x.key === parentKey)||{}).license_status);
     const passCount = data.episodes.filter(ep => ep.probe && ep.probe.verdict === 'PASS' && !ep.downloaded).length;
-    if (passCount < 2 && data.probe_targets.length) {
+    if (passCount < 6 && data.probe_targets.length) {
       toast(`Need another quality pass. Suggested so far: ${data.suggestion.indexes.length} files.`);
       render();
       await autoScanShow(cacheKey, parentKey, btn);
