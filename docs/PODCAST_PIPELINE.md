@@ -21,7 +21,7 @@ raw MP3/M4A/WAV (>=44.1kHz, >=128kbps)
   ├─► 2. Music & FX Gate (MIT/ast-finetuned-audioset-10-10-0.4593, 2-stage coarse→fine)
   │        • Coarse pass: 10 s windows, 8 s hop across full episode
   │        • Fine pass: 1 s grid (2 s windows) ±4 s around any suspect second
-  │        • Drops music/jingles/singing/laughter/applause/SFX with ±1.5 s guard
+  │        • Drops music/jingles/singing plus storytelling SFX/ambience/noise (`fx >= 0.25`) with ±1.5 s guard
   │        • Cached to recordings/<slug>/timeline.jsonl (resumable!)
   │
   ├─► 3. Pause Slicing + Length-Bucket Balancing (Spec §1A)
@@ -75,7 +75,7 @@ Multi-speaker episodes are handled at **four layers** so voices never bleed toge
    - If a recording is a **solo host** (or you only want the main host), set `speakers=pegah` (single name) in `sources.csv`. Cluster `0` gets `pod:pegah`, and any secondary cluster (guest clip, ad read, outro voice) is automatically held as `not_main_speaker`.
    - If a recording has **multiple clean speakers** (e.g. two hosts taking long solo turns), leave `speakers` blank (or semicolon-separated `host_a;host_b`). Each clean cluster becomes its own `speaker_id`, gets its own `M`/`F` gender tag, and is linked across episodes via `centroids.npz`!
 4. **Honest boundary / best practice:**
-   Rapid 1–2 second back-and-forth banter or simultaneous overlapping speech/laughter is **not** separated (per Spec §4, zero neural separation). Overlapping laughter is caught by AST (`laughter >= 0.30`), and very short `< 4 s` clips don't run the half-split purity check — so for heavy crosstalk interviews, prefer solo monologues or long-turn podcasts and always spot-check `listening/` before approving.
+   Rapid 1–2 second back-and-forth banter or simultaneous overlapping speech/laughter is **not** separated (per Spec §4, zero neural separation). Overlapping laughter is caught by AST (`fx >= 0.25`), and very short `< 4 s` clips don't run the half-split purity check — so for heavy crosstalk interviews, prefer solo monologues or long-turn podcasts and always spot-check `listening/` before approving.
 
 ---
 

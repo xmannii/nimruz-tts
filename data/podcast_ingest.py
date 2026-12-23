@@ -59,8 +59,9 @@ class Cfg:
     # music / non-speech gate (AST AudioSet probabilities, 1 s grid)
     win_s: float = 2.0
     music_thr: float = 0.20     # any second with P(music-family) above this is music
+    fx_thr: float = 0.25        # any second with P(SFX/ambience/noise) above this is dropped
     speech_thr: float = 0.50    # and P(speech) must exceed this to be usable
-    music_guard_s: float = 1.5  # drop this much speech on each side of a music second
+    music_guard_s: float = 1.5  # drop this much speech on each side of a music/FX second
     min_region_s: float = 2.0
     # pause slicing (spec §1 + §7)
     min_pause_s: float = 0.25
@@ -80,7 +81,8 @@ class Cfg:
     min_hnr: float = 0.55             # safety floor for severe breathiness/reverb (safe for deep M >= 0.58)
     min_purity: float = 0.80          # WavLM-SV cosine, clip half vs half
     min_spk_sim: float = 0.80         # WavLM-SV cosine to assigned speaker centroid
-    cross_rec_spk_thr: float = 0.82   # WavLM-SV cosine to link same speaker across episodes & batches
+    cross_rec_spk_thr: float = 0.90   # WavLM-SV cosine to link same speaker across episodes of one show
+    cross_show_spk_thr: float = 0.94  # stricter cosine before linking the same voice across different shows
     min_asr_logprob: float = -0.45
     cps_range: tuple[float, float] = (5.5, 24.0)
 
@@ -152,6 +154,24 @@ MUSIC_LABELS = ("Music", "Musical instrument", "Singing", "Song", "Background mu
                 "Piano", "Guitar", "Drum", "Synthesizer")
 SPEECH_LABELS = ("Speech", "Narration, monologue", "Male speech, man speaking", "Female speech, woman speaking",
                  "Conversation")
+# Exact MIT/ast-finetuned-audioset-10-10-0.4593 label2id keys. Speech / Silence stay out of this set.
+FX_LABELS = (
+    "Laughter", "Baby laughter", "Giggle", "Snicker", "Belly laugh", "Chuckle, chortle",
+    "Applause", "Cheering", "Crowd", "Chatter", "Hubbub, speech noise, speech babble",
+    "Children shouting", "Children playing",
+    "Sound effect", "Whoosh, swoosh, swish", "Telephone", "Telephone bell ringing", "Ringtone",
+    "Radio", "Static", "White noise", "Pink noise", "Noise", "Environmental noise",
+    "Rain", "Raindrop", "Rain on surface", "Thunder", "Thunderstorm", "Wind", "Wind noise (microphone)",
+    "Water", "Stream", "Fire", "Crackle",
+    "Bird", "Bird vocalization, bird call, bird song", "Dog", "Bark", "Cat", "Meow",
+    "Walk, footsteps", "Door", "Sliding door", "Doorbell", "Knock",
+    "Bell", "Chime", "Clock", "Tick", "Tick-tock", "Alarm", "Alarm clock", "Siren",
+    "Vehicle", "Traffic noise, roadway noise", "Car", "Car alarm",
+    "Explosion", "Gunshot, gunfire", "Glass",
+    "Crying, sobbing", "Screaming", "Shout", "Yell",
+    "Cough", "Throat clearing", "Sneeze", "Gasp", "Sigh", "Whispering",
+)
+# Backward-compatible per-label keys written by MusicTagger._row().
 OTHER_LABELS = ("Laughter", "Applause", "Sound effect", "Whoosh, swoosh, swish", "Telephone", "Silence")
 
 
@@ -191,7 +211,11 @@ class MusicTagger:
         l2i = self.model.config.label2id
         self.music_ids = [l2i[k] for k in MUSIC_LABELS if k in l2i]
         self.speech_ids = [l2i[k] for k in SPEECH_LABELS if k in l2i]
+        self.fx_ids = [l2i[k] for k in FX_LABELS if k in l2i]
         self.other_ids = {k: l2i[k] for k in OTHER_LABELS if k in l2i}
+        missing_fx = [k for k in FX_LABELS if k not in l2i]
+        if missing_fx:
+            raise RuntimeError(f"AST label2id missing FX labels: {missing_fx}")
 
     def _probs(self, segs: list[np.ndarray], batch: int = 32) -> np.ndarray:
         out = []
@@ -208,11 +232,12 @@ class MusicTagger:
             "t": t, "src": src,
             "speech": round(float(pr[self.speech_ids].max()), 4),
             "music": round(float(pr[self.music_ids].max()), 4),
+            "fx": round(float(pr[self.fx_ids].max()) if self.fx_ids else 0.0, 4),
             **{k.split(",")[0].lower(): round(float(pr[v]), 4) for k, v in self.other_ids.items()},
         }
 
     def timeline(self, y16: np.ndarray, win_s: float = 2.0, coarse_win_s: float = 10.0, coarse_hop_s: float = 8.0,
-                 refine_thr: float = 0.08, refine_pad_s: int = 4) -> list[dict[str, Any]]:
+                 refine_thr: float = 0.08, refine_pad_s: int = 4, batch: int = 32) -> list[dict[str, Any]]:
         """Coarse 10 s / 8 s-hop pass over the whole file, then a 1 s grid of `win_s` windows
         wherever any coarse window smelled of music/fx (± refine_pad_s). AST costs the same per
         window regardless of length (inputs pad to 10.24 s), so this is ~8–10× cheaper than a
@@ -221,14 +246,13 @@ class MusicTagger:
         cw, ch = int(coarse_win_s * AN_SR), int(coarse_hop_s * AN_SR)
         c_starts = list(range(0, max(1, len(y16) - cw // 2), ch))
         print(f"  [ast] coarse pass: {len(c_starts)} windows", flush=True)
-        cp = self._probs([y16[s:s + cw] for s in c_starts])
+        cp = self._probs([y16[s:s + cw] for s in c_starts], batch=batch)
         sec_rows: list[dict[str, Any] | None] = [None] * n
         suspect = np.zeros(n, bool)
-        fx_ids = [v for k, v in self.other_ids.items() if k != "Silence"]
         for s, pr in zip(c_starts, cp):
             t0, t1 = s // AN_SR, min(n, (s + cw) // AN_SR + 1)
             row = self._row(0, pr, "coarse")
-            hot = row["music"] >= refine_thr or (fx_ids and float(pr[fx_ids].max()) >= 0.15) or row["speech"] < 0.6
+            hot = row["music"] >= refine_thr or row["fx"] >= 0.15 or row["speech"] < 0.6
             for t in range(t0, t1):
                 prev = sec_rows[t]
                 # conservative merge across overlapping coarse windows: max music, min speech
@@ -236,9 +260,10 @@ class MusicTagger:
                     sec_rows[t] = dict(row, t=t)
                 else:
                     prev["music"] = max(prev["music"], row["music"])
+                    prev["fx"] = max(prev.get("fx", 0.0), row["fx"])
                     prev["speech"] = min(prev["speech"], row["speech"])
                     for k in row:
-                        if k not in ("t", "src", "music", "speech"):
+                        if k not in ("t", "src", "music", "speech", "fx"):
                             prev[k] = max(prev[k], row[k])
                 if hot:
                     suspect[max(0, t - refine_pad_s): min(n, t + refine_pad_s + 1)] = True
@@ -249,18 +274,24 @@ class MusicTagger:
         for t in fine_t:
             c0 = max(0, int((t + 0.5 - win_s / 2) * AN_SR))
             segs.append(y16[c0:c0 + win])
-        for t, pr in zip(fine_t, self._probs(segs)):
+        for t, pr in zip(fine_t, self._probs(segs, batch=batch)):
             sec_rows[t] = self._row(t, pr, "fine")
-        return [r if r is not None else {"t": t, "src": "none", "speech": 0.0, "music": 1.0} for t, r in enumerate(sec_rows)]
+        return [r if r is not None else {"t": t, "src": "none", "speech": 0.0, "music": 1.0, "fx": 0.0} for t, r in enumerate(sec_rows)]
+
+
+def _row_fx(r: dict[str, Any]) -> float:
+    if "fx" in r and r["fx"] is not None:
+        return float(r["fx"])
+    return float(max(r.get("laughter", 0), r.get("applause", 0), r.get("sound effect", 0),
+                     r.get("whoosh", 0), r.get("telephone", 0)))
 
 
 def clean_regions(tl: list[dict[str, float]], total_s: float, cfg: Cfg,
                   skip_head: float = 0.0, skip_tail: float = 0.0) -> list[tuple[float, float]]:
-    """Seconds that are confidently speech, not near music, and outside manual head/tail skips."""
+    """Seconds that are confidently speech, not near music/SFX, and outside manual head/tail skips."""
     n = len(tl)
     music = np.array([r["music"] >= cfg.music_thr for r in tl], dtype=bool)
-    fx = np.array([max(r.get("laughter", 0), r.get("applause", 0), r.get("sound effect", 0),
-                       r.get("whoosh", 0)) >= 0.30 for r in tl], dtype=bool)
+    fx = np.array([_row_fx(r) >= cfg.fx_thr for r in tl], dtype=bool)
     speech = np.array([r["speech"] >= cfg.speech_thr for r in tl], dtype=bool)
     bad = music | fx
     g = int(math.ceil(cfg.music_guard_s))
@@ -289,14 +320,21 @@ def frame_features(y16: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     if len(y16) < flen:
         return np.full(1, -120.0), np.zeros(1)
     fr = np.lib.stride_tricks.sliding_window_view(y16, flen)[::hop]
-    rms_db = 20 * np.log10(np.sqrt(np.mean(fr.astype(np.float64) ** 2, axis=1)) + 1e-9)
-    # cheap voicing via FFT autocorrelation
-    x = fr - fr.mean(axis=1, keepdims=True)
-    spec = np.fft.rfft(x * np.hanning(flen), n=2 * flen, axis=1)
-    ac = np.fft.irfft(np.abs(spec) ** 2, axis=1)[:, :flen]
+    n = len(fr)
+    rms_db = np.empty(n, dtype=np.float32)
+    voicing = np.empty(n, dtype=np.float32)
+    window = np.hanning(flen)
     lo, hi = AN_SR // 400, AN_SR // 70
-    voicing = ac[:, lo:hi].max(axis=1) / (ac[:, 0] + 1e-12)
-    return rms_db.astype(np.float32), voicing.astype(np.float32)
+    # Chunk long episodes so 2–3 h files do not allocate a multi-GB FFT spectrogram.
+    chunk = 8192
+    for i in range(0, n, chunk):
+        sl = fr[i:i + chunk]
+        rms_db[i:i + chunk] = 20 * np.log10(np.sqrt(np.mean(sl.astype(np.float64) ** 2, axis=1)) + 1e-9)
+        x = sl - sl.mean(axis=1, keepdims=True)
+        spec = np.fft.rfft(x * window, n=2 * flen, axis=1)
+        ac = np.fft.irfft(np.abs(spec) ** 2, axis=1)[:, :flen]
+        voicing[i:i + chunk] = ac[:, lo:hi].max(axis=1) / (ac[:, 0] + 1e-12)
+    return rms_db, voicing
 
 
 def slice_region(
@@ -592,6 +630,8 @@ def qa_reasons(r: dict[str, Any], cfg: Cfg) -> list[str]:
         reasons.append("hnr")
     if r["music_max"] >= cfg.music_thr:
         reasons.append("music")
+    if float(r.get("fx_max") or 0.0) >= cfg.fx_thr:
+        reasons.append("fx")
     if r.get("purity") is not None and r["purity"] < cfg.min_purity:
         reasons.append("multi_speaker")
     if r["spk_sim"] < cfg.min_spk_sim:
@@ -681,7 +721,7 @@ def process_recording(src: dict[str, str], input_dir: Path, out: Path, cfg: Cfg,
     if not tl:
         if low_vram:
             _move_model(models["ast"], dev)
-        tl = models["ast"].timeline(y16, win_s=cfg.win_s)
+        tl = models["ast"].timeline(y16, win_s=cfg.win_s, batch=int(models.get("ast_batch") or 32))
         if low_vram:
             _move_model(models["ast"], "cpu")
         write_jsonl(tl_path, tl)
@@ -707,7 +747,7 @@ def process_recording(src: dict[str, str], input_dir: Path, out: Path, cfg: Cfg,
 
     waves16 = [y16[int(c["start_sec"] * AN_SR): int(c["end_sec"] * AN_SR)] for c in clips]
     # speakers: whole clip + halves for purity
-    sv_batch = 8 if low_vram else 16
+    sv_batch = int(models.get("sv_batch") or (8 if low_vram else 16))
     if low_vram:
         _move_model(models["sv"], dev)
     emb = models["sv"].embed(waves16, batch=sv_batch)
@@ -754,6 +794,7 @@ def process_recording(src: dict[str, str], input_dir: Path, out: Path, cfg: Cfg,
     adir = rdir / "audio"
     adir.mkdir(exist_ok=True)
     music_s = np.array([r["music"] for r in tl])
+    fx_s = np.array([_row_fx(r) for r in tl])
     for i, c in enumerate(clips):
         s48, e48 = int(c["start_sec"] * OUT_SR), int(c["end_sec"] * OUT_SR)
         w48 = y48[s48:e48]
@@ -788,6 +829,7 @@ def process_recording(src: dict[str, str], input_dir: Path, out: Path, cfg: Cfg,
             "spk_sim": round(float(emb[i] @ cents[lab]), 4),
             "purity": round(purity[i], 4) if i in purity else None,
             "music_max": round(float(music_s[t_lo:t_hi].max()) if t_hi > t_lo else 0.0, 4),
+            "fx_max": round(float(fx_s[t_lo:t_hi].max()) if t_hi > t_lo else 0.0, 4),
             "bandwidth_khz": bandwidth_khz(w48),
             "energy_db": energy_db,
             "peak_dbfs": round(20 * math.log10(peak + 1e-9), 2),
@@ -835,12 +877,17 @@ def cmd_run(args: argparse.Namespace) -> None:
     srcs = [s for s in srcs if s.get("include", "1") not in ("0", "no", "false")]
     if args.files:
         srcs = [s for s in srcs if s["file"] in args.files or s["recording_id"] in args.files]
-    cfg = Cfg(music_thr=args.music_thr, music_guard_s=args.music_guard)
+    cfg = Cfg(music_thr=args.music_thr, fx_thr=args.fx_thr, music_guard_s=args.music_guard)
     device = args.device or pick_device()
     low_vram = bool(args.low_vram or _is_low_vram_cuda(device))
     load_dev = "cpu" if low_vram else device
-    print(f"device={device} low_vram={low_vram} files={len(srcs)}", flush=True)
-    models: dict[str, Any] = {"ast": MusicTagger(load_dev), "device": device, "low_vram": low_vram}
+    if str(device).startswith("cuda"):
+        import torch
+        torch.backends.cudnn.benchmark = True
+        torch.backends.cuda.matmul.allow_tf32 = True
+    print(f"device={device} low_vram={low_vram} files={len(srcs)} ast_batch={args.ast_batch} sv_batch={args.sv_batch} asr_batch={args.asr_batch}", flush=True)
+    models: dict[str, Any] = {"ast": MusicTagger(load_dev), "device": device, "low_vram": low_vram,
+                              "ast_batch": args.ast_batch, "sv_batch": args.sv_batch}
     if args.timeline_only:
         models["timeline_only"] = True
     else:
@@ -871,6 +918,7 @@ def _load_speaker_registry(path: Path | None) -> dict[str, dict[str, Any]]:
     genders = z["genders"].tolist()
     gsources = z["gender_sources"].tolist()
     members_raw = json.loads(str(z["members_json"].item())) if "members_json" in z else {}
+    shows_raw = json.loads(str(z["shows_json"].item())) if "shows_json" in z else {}
     reg: dict[str, dict[str, Any]] = {}
     for sid, vec, cnt, g, gs in zip(ids, vecs, counts, genders, gsources):
         v = np.asarray(vec, dtype=np.float32)
@@ -881,6 +929,7 @@ def _load_speaker_registry(path: Path | None) -> dict[str, dict[str, Any]]:
             "gender": str(g),
             "gender_source": str(gs),
             "members": set(members_raw.get(str(sid), [])),
+            "shows": set(shows_raw.get(str(sid), [])),
         }
     return reg
 
@@ -895,6 +944,7 @@ def _save_speaker_registry(path: Path | None, reg: dict[str, dict[str, Any]]) ->
     genders = np.array([str(reg[s]["gender"]) for s in sids])
     gsources = np.array([str(reg[s]["gender_source"]) for s in sids])
     members_json = json.dumps({s: sorted(reg[s]["members"]) for s in sids}, ensure_ascii=False)
+    shows_json = json.dumps({s: sorted(reg[s].get("shows") or []) for s in sids}, ensure_ascii=False)
     tmp = path.with_suffix(".partial.npz")
     np.savez(
         tmp,
@@ -904,6 +954,7 @@ def _save_speaker_registry(path: Path | None, reg: dict[str, dict[str, Any]]) ->
         genders=genders,
         gender_sources=gsources,
         members_json=np.array(members_json),
+        shows_json=np.array(shows_json),
     )
     tmp.replace(path)
 
@@ -920,14 +971,73 @@ def _next_auto_speaker_id(tag: str, used_ids: set[str]) -> str:
     return f"{prefix}{n:02d}"
 
 
+def _recording_show(rid: str, srcs: dict[str, dict[str, str]]) -> str:
+    return str((srcs.get(rid) or {}).get("show") or rid)
+
+
+def _manual_speaker_id(rid: str, cid: int, srcs: dict[str, dict[str, str]]) -> str:
+    s = srcs.get(rid) or {}
+    spks = [x.strip() for x in (s.get("speakers") or "").split(";") if x.strip()]
+    if spks and cid < len(spks):
+        name = spks[cid]
+        return name if name.startswith("pod:") else f"pod:{slug(name)}"
+    return ""
+
+
+def _group_centroid(idxs: list[int], vecs: list[np.ndarray], counts: list[int]) -> np.ndarray:
+    wsum = sum(vecs[i] * counts[i] for i in idxs)
+    return (wsum / (np.linalg.norm(wsum) + 1e-9)).astype(np.float32)
+
+
+def _cluster_keys_show_aware(
+    keys: list[tuple[str, int]],
+    vecs: list[np.ndarray],
+    counts: list[int],
+    srcs: dict[str, dict[str, str]],
+    same_show_thr: float,
+    cross_show_thr: float,
+) -> dict[tuple[str, int], int]:
+    """Merge cluster centroids with a same-show threshold and a stricter cross-show threshold."""
+    groups: list[list[int]] = [[i] for i in range(len(keys))]
+    changed = True
+    while changed and len(groups) > 1:
+        changed = False
+        best: tuple[float, int, int] | None = None
+        cents = [_group_centroid(g, vecs, counts) for g in groups]
+        shows = [{_recording_show(keys[i][0], srcs) for i in g} for g in groups]
+        names = [{_manual_speaker_id(keys[i][0], keys[i][1], srcs) for i in g} - {""} for g in groups]
+        for i in range(len(groups)):
+            for j in range(i + 1, len(groups)):
+                sim = float(cents[i] @ cents[j])
+                share_name = bool(names[i] & names[j])
+                need = same_show_thr if (shows[i] & shows[j]) else cross_show_thr
+                if share_name or sim >= need:
+                    if best is None or sim > best[0]:
+                        best = (sim, i, j)
+        if best is not None:
+            _, i, j = best
+            groups[i] = groups[i] + groups[j]
+            del groups[j]
+            changed = True
+    key_to_gid: dict[tuple[str, int], int] = {}
+    for gid, idxs in enumerate(groups):
+        for i in idxs:
+            key_to_gid[keys[i]] = gid
+    return key_to_gid
+
+
 def link_speakers_across_recordings(
     out: Path,
     by_rec: dict[str, list[dict[str, Any]]],
     srcs: dict[str, dict[str, str]],
     thr: float = Cfg.cross_rec_spk_thr,
     registry_path: Path | None = None,
+    cross_show_thr: float = Cfg.cross_show_spk_thr,
 ) -> tuple[dict[tuple[str, int], str], dict[str, tuple[str, str]], dict[str, float | None]]:
     """Link same-voice clusters across episodes (and across batches via `registry_path`).
+
+    Same-show clusters link at `thr` (default 0.90). Different shows link only at
+    `cross_show_thr` (default 0.94), unless they share an explicit manual speaker name.
 
     Returns:
       - key_to_spk: {(recording_id, local_cluster): global_speaker_id}
@@ -936,6 +1046,7 @@ def link_speakers_across_recordings(
     """
     keys: list[tuple[str, int]] = []
     vecs: list[np.ndarray] = []
+    counts: list[int] = []
     key_vec: dict[tuple[str, int], tuple[np.ndarray, int]] = {}
     for rid in sorted(by_rec.keys()):
         cpath = out / "recordings" / slug(rid) / "centroids.npz"
@@ -948,14 +1059,11 @@ def link_speakers_across_recordings(
                 k = (rid, int(cid))
                 keys.append(k)
                 vecs.append(v)
+                counts.append(max(1, int(cnt)))
                 key_vec[k] = (v, max(1, int(cnt)))
     key_to_gid: dict[tuple[str, int], int] = {}
     if vecs:
-        mat = np.stack(vecs)
-        mat = mat / (np.linalg.norm(mat, axis=1, keepdims=True) + 1e-9)
-        glabs = cluster_speakers(mat, thr=thr)
-        for k, g in zip(keys, glabs.tolist()):
-            key_to_gid[k] = g
+        key_to_gid = _cluster_keys_show_aware(keys, vecs, counts, srcs, thr, cross_show_thr)
 
     # Group clips by global cluster ID (fallback: per-recording local cluster if centroids.npz missing)
     next_gid = (max(key_to_gid.values()) + 1) if key_to_gid else 0
@@ -1026,14 +1134,17 @@ def link_speakers_across_recordings(
         else:
             # 1) Idempotent re-pack: reuse existing registry ID if any member key is already registered
             reused = next((member_to_sid[mk] for mk in mkeys if mk in member_to_sid), "")
-            # 2) Cross-batch centroid match: link to an existing speaker if cosine >= thr
+            # 2) Cross-batch centroid match: same show >= thr, different show >= cross_show_thr
             if not reused and g_cent is not None and registry:
+                g_shows = {_recording_show(rid, srcs) for rid, _cid in gid_keys[gid]}
                 best_sid, best_sim = "", -1.0
                 for r_sid, entry in registry.items():
                     sim = float(g_cent @ entry["centroid"])
-                    if sim > best_sim:
+                    entry_shows = set(entry.get("shows") or [])
+                    need = thr if (g_shows & entry_shows) else cross_show_thr
+                    if sim >= need and sim > best_sim:
                         best_sim, best_sid = sim, r_sid
-                if best_sim >= thr:
+                if best_sid:
                     reused = best_sid
             if reused:
                 spk_id = reused
@@ -1051,6 +1162,7 @@ def link_speakers_across_recordings(
         spk_med_f0[spk_id] = med_f0
 
         # Update persistent cross-batch speaker registry (skip re-weighting already-registered members)
+        g_shows = {_recording_show(rid, srcs) for rid, _cid in gid_keys[gid]}
         if g_cent is not None:
             if spk_id in registry:
                 entry = registry[spk_id]
@@ -1061,6 +1173,7 @@ def link_speakers_across_recordings(
                     entry["centroid"] = (merged / (np.linalg.norm(merged) + 1e-9)).astype(np.float32)
                     entry["count"] = tot_c
                     entry["members"].update(new_mkeys)
+                entry.setdefault("shows", set()).update(g_shows)
                 if g_src == "manual" or entry["gender"] == "U":
                     entry["gender"] = g
                     entry["gender_source"] = g_src
@@ -1071,6 +1184,7 @@ def link_speakers_across_recordings(
                     "gender": g,
                     "gender_source": g_src,
                     "members": set(mkeys),
+                    "shows": set(g_shows),
                 }
 
     _save_speaker_registry(registry_path, registry)
@@ -1122,9 +1236,23 @@ def cmd_pack(args: argparse.Namespace) -> None:
         out,
         by_rec,
         srcs,
-        thr=float(cfgj.get("cfg", {}).get("cross_rec_spk_thr", Cfg.cross_rec_spk_thr)),
+        thr=Cfg.cross_rec_spk_thr,
         registry_path=cat_dir / "speaker_registry.npz",
+        cross_show_thr=Cfg.cross_show_spk_thr,
     )
+    auto_shows: dict[str, set[str]] = defaultdict(set)
+    for rid, rr in by_rec.items():
+        show = srcs.get(rid, {}).get("show") or rid
+        for r in rr:
+            spk = key_to_spk[(rid, int(r["cluster"]))]
+            if str(spk).startswith("pod:spk_"):
+                auto_shows[spk].add(str(show))
+    for spk, shows in sorted(auto_shows.items()):
+        if len(shows) > 1:
+            print(
+                f"WARNING: auto speaker {spk} spans {len(shows)} shows: {', '.join(sorted(shows))}",
+                flush=True,
+            )
 
     manifest: list[dict[str, Any]] = []
     val_leaks = 0
@@ -1180,7 +1308,7 @@ def cmd_pack(args: argparse.Namespace) -> None:
                 "status": status,
                 "reason": reason,
                 "asr_model": f"{ASR_MODEL}@{ASR_REV[:8]}",
-                **{k: r.get(k) for k in ("asr_logprob", "cps", "spk_sim", "purity", "music_max", "bandwidth_khz",
+                **{k: r.get(k) for k in ("asr_logprob", "cps", "spk_sim", "purity", "music_max", "fx_max", "bandwidth_khz",
                                          "energy_db", "snr_proxy_db", "hnr", "periodicity", "f0_hz",
                                          "peak_dbfs", "gain_db", "lead_breath_ms", "pause_before_s", "pause_after_s")},
             })
@@ -1363,8 +1491,11 @@ def main() -> None:
     p.add_argument("--device", default="")
     p.add_argument("--beams", type=int, default=1)
     p.add_argument("--asr-batch", type=int, default=8)
+    p.add_argument("--ast-batch", type=int, default=32, help="AST music-tagger window batch (raise to fill GPU)")
+    p.add_argument("--sv-batch", type=int, default=16, help="WavLM speaker-embedding batch (raise to fill GPU)")
     p.add_argument("--low-vram", action="store_true", help="stage AST/WavLM/Nava on GPU one at a time (auto-enabled on <=8.5 GB CUDA)")
     p.add_argument("--music-thr", type=float, default=Cfg.music_thr)
+    p.add_argument("--fx-thr", type=float, default=Cfg.fx_thr)
     p.add_argument("--music-guard", type=float, default=Cfg.music_guard_s)
     p.add_argument("--max-clips", type=int, default=0, help="cap clips per recording (fast smoke test)")
     p.add_argument("--timeline-only", action="store_true", help="only compute music timelines (calibration)")

@@ -48,6 +48,29 @@ def test_clean_regions_honours_skip_head():
     assert clean_regions(tl, 40.0, Cfg(), skip_head=15)[0][0] == 15.0
 
 
+def test_clean_regions_drops_story_sfx_with_guard():
+    tl = [{"t": t, "speech": 0.9, "music": 0.0, "fx": 0.02} for t in range(60)]
+    for t in range(10, 13):
+        tl[t]["fx"] = 0.42  # rain bed
+    for t in range(28, 30):
+        tl[t]["fx"] = 0.31  # footsteps
+    for t in range(44, 46):
+        tl[t]["fx"] = 0.55  # door
+    cfg = Cfg(music_guard_s=2.0, fx_thr=0.25)
+    regions = clean_regions(tl, 60.0, cfg)
+    # Guard is ±2 s around each SFX span; surrounding dry speech stays.
+    assert regions == [(0.0, 8.0), (15.0, 26.0), (32.0, 42.0), (48.0, 60.0)]
+
+    clean = {
+        "bandwidth_khz": 16.0, "clip_share": 0.0, "snr_proxy_db": 32.0,
+        "music_max": 0.02, "fx_max": 0.04, "purity": 0.92, "spk_sim": 0.90, "asr_logprob": -0.1,
+        "text": "یکی بود یکی نبود زیر گنبد کبود",
+        "cps": 12.0, "repetition": 0.0, "lead_breath_ms": 0.0, "persian_ratio": 1.0,
+    }
+    assert qa_reasons(clean, cfg) == []
+    assert "fx" in qa_reasons({**clean, "fx_max": 0.33}, cfg)
+
+
 def test_slice_cuts_only_in_pauses_and_hits_buckets():
     # 20 speech bursts separated by 0.5 s pauses -> enough room for short, core, and long buckets
     spec = []
@@ -243,6 +266,45 @@ def test_manual_multi_speaker_names_and_genders(tmp_path):
     assert k[("pod:duo", 1)] == "pod:sara"
     assert g["pod:ali"] == ("M", "manual")
     assert g["pod:sara"] == ("F", "manual")
+
+
+def _cosine_pair(cos: float, axis: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    a = np.zeros(512, np.float32)
+    b = np.zeros(512, np.float32)
+    a[axis] = 1.0
+    b[axis] = float(cos)
+    b[axis + 1] = float(np.sqrt(max(0.0, 1.0 - cos * cos)))
+    return a, b
+
+
+def test_show_aware_speaker_linking_splits_similar_males_across_shows(tmp_path):
+    male_a, male_b_086 = _cosine_pair(0.86, axis=0)
+    male_c, male_d_092 = _cosine_pair(0.92, axis=2)
+
+    def _write(rid, vec):
+        d = tmp_path / "recordings" / slug(rid)
+        d.mkdir(parents=True)
+        np.savez(d / "centroids.npz", cluster_ids=np.array([0]), centroids=vec[None], counts=np.array([12]))
+
+    _write("pod:show_a_ep1", male_a)
+    _write("pod:show_b_ep1", male_b_086)
+    _write("pod:show_c_ep1", male_c)
+    _write("pod:show_c_ep2", male_d_092)
+    by_rec = {
+        "pod:show_a_ep1": [{"cluster": 0, "duration_sec": 8.0, "status": "review", "f0_hz": 118.0}],
+        "pod:show_b_ep1": [{"cluster": 0, "duration_sec": 8.0, "status": "review", "f0_hz": 121.0}],
+        "pod:show_c_ep1": [{"cluster": 0, "duration_sec": 8.0, "status": "review", "f0_hz": 116.0}],
+        "pod:show_c_ep2": [{"cluster": 0, "duration_sec": 7.0, "status": "review", "f0_hz": 119.0}],
+    }
+    srcs = {
+        "pod:show_a_ep1": {"show": "show-a"},
+        "pod:show_b_ep1": {"show": "show-b"},
+        "pod:show_c_ep1": {"show": "show-c"},
+        "pod:show_c_ep2": {"show": "show-c"},
+    }
+    key_to_spk, _, _ = link_speakers_across_recordings(tmp_path, by_rec, srcs)
+    assert key_to_spk[("pod:show_a_ep1", 0)] != key_to_spk[("pod:show_b_ep1", 0)]
+    assert key_to_spk[("pod:show_c_ep1", 0)] == key_to_spk[("pod:show_c_ep2", 0)]
 
 
 def test_qa_gates_periodicity_and_hnr_without_penalizing_clean_male():
