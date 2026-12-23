@@ -5,7 +5,7 @@ Features:
   - Paste any RSS feed URL or direct MP3/M4A/FLAC URL to inspect live episodes
   - Built-in 20-second middle-sample Studio QA probe (bandwidth >=12 kHz, pitch-unbiased
     periodicity >=0.78, HNR >=0.55, SNR, hard clipping, M/F gender & F0) + inline <audio> player
-  - One-click Download to `podcast-data/` + automatic registration in `podcast-data/sources.csv`
+  - One-click Download to `podcast-data/scout/` + automatic registration in `podcast-data/sources.csv`
   - One-click Persian creator license outreach template for RSS feeds with `<itunes:email>`
 
 Usage:
@@ -20,8 +20,11 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import ssl
 import subprocess
+import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
@@ -32,6 +35,10 @@ from pydantic import BaseModel
 import numpy as np
 from scipy import signal
 import soundfile as sf
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from data.podcast_ingest import (
     AN_SR,
@@ -48,7 +55,6 @@ from data.podcast_ingest import (
 from data.studio_harvester import studio_acoustics
 from scripts.scan_cc_persian_audio import (
     UA,
-    _http_get,
     _load_rss_list,
     _write_csv,
     classify_license_text,
@@ -56,11 +62,11 @@ from scripts.scan_cc_persian_audio import (
     scan_rss_feeds,
 )
 
-ROOT = Path(__file__).resolve().parents[1]
 SCAN_DIR = ROOT / "outputs" / "cc_scan"
 PREVIEW_DIR = SCAN_DIR / "previews"
 STATE_PATH = SCAN_DIR / "scout_state.json"
 PODCAST_DIR = ROOT / "podcast-data"
+SCOUT_DIR = PODCAST_DIR / "scout"
 RSS_CSV_DEFAULT = ROOT / "docs" / "data-discovery" / "2026-12-21" / "podcast_feeds.csv"
 YT_CSV_DEFAULT = ROOT / "docs" / "data-discovery" / "2026-12-21" / "youtube_leads.csv"
 
@@ -73,6 +79,111 @@ def _validate_http_url(url: str) -> str:
     if p.scheme not in ("http", "https") or not p.netloc:
         raise HTTPException(status_code=400, detail="Only valid http:// or https:// URLs are allowed")
     return u
+
+
+def _parse_duration_sec(val: Any) -> float:
+    s = str(val or "").strip()
+    if not s:
+        return 0.0
+    if ":" in s:
+        parts = s.split(":")
+        try:
+            nums = [float(p) for p in parts]
+        except ValueError:
+            return 0.0
+        if len(nums) == 3:
+            return nums[0] * 3600 + nums[1] * 60 + nums[2]
+        if len(nums) == 2:
+            return nums[0] * 60 + nums[1]
+        return 0.0
+    try:
+        return float(s)
+    except ValueError:
+        return 0.0
+
+
+def _minutes(sec: float) -> float:
+    return round(float(sec or 0.0) / 60.0, 1)
+
+
+def _url_hash(url: str) -> str:
+    return hashlib.sha1(url.encode()).hexdigest()[:8]
+
+
+def _urlopen(req: urllib.request.Request, timeout: float):
+    """Open a URL, retrying once if a local VPN/proxy presents an expired certificate."""
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except Exception as exc:
+        msg = str(exc)
+        if "CERTIFICATE_VERIFY_FAILED" not in msg and "certificate verify failed" not in msg.lower():
+            raise
+        ctx = ssl._create_unverified_context()
+        return urllib.request.urlopen(req, timeout=timeout, context=ctx)
+
+
+def _fetch_bytes(url: str, timeout: float = 15.0, max_bytes: int = 2_500_000) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with _urlopen(req, timeout=timeout) as resp:
+        return resp.read(max_bytes)
+
+
+AUDIO_SAVE_EXTS = {".mp3", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".wav"}
+
+
+def _folder_inventory() -> dict[str, Any]:
+    rows = load_sources(PODCAST_DIR) if PODCAST_DIR.is_dir() else []
+    files = []
+    total_sec = 0.0
+    for r in rows:
+        sec = _parse_duration_sec(r.get("duration_sec"))
+        total_sec += sec
+        files.append({
+            "file": r.get("file") or "",
+            "show": r.get("show") or "",
+            "episode": r.get("episode") or "",
+            "duration_sec": sec,
+            "minutes": _minutes(sec),
+            "sample_rate": r.get("sample_rate") or "",
+            "bit_rate_kbps": r.get("bit_rate_kbps") or "",
+            "channels": r.get("channels") or "",
+            "license_tier": r.get("license_tier") or "",
+            "include": r.get("include") or "",
+            "scout": str(r.get("file") or "").replace("\\", "/").startswith("scout/"),
+        })
+    files.sort(key=lambda x: x["minutes"], reverse=True)
+    scout_files = [f for f in files if f["scout"]]
+    scout_sec = sum(float(f["duration_sec"] or 0.0) for f in scout_files)
+    return {
+        "podcast_dir": str(PODCAST_DIR),
+        "scout_dir": str(SCOUT_DIR),
+        "file_count": len(files),
+        "scout_count": len(scout_files),
+        "total_minutes": _minutes(total_sec),
+        "scout_minutes": _minutes(scout_sec),
+        "total_hours": round(total_sec / 3600.0, 2),
+        "files": files,
+    }
+
+
+def _existing_download(url: str, downloads: dict[str, Any]) -> dict[str, Any] | None:
+    rec = downloads.get(url)
+    if rec:
+        p = Path(str(rec.get("path") or ""))
+        if p.is_file():
+            return rec
+        cand = PODCAST_DIR / str(rec.get("file") or "")
+        if cand.is_file():
+            rec = {**rec, "path": str(cand), "file": cand.name}
+            return rec
+    if not url or not PODCAST_DIR.is_dir():
+        return None
+    h = _url_hash(url)
+    for p in PODCAST_DIR.rglob(f"*_{h}.*"):
+        if p.suffix.lower() in AUDIO_SAVE_EXTS and p.is_file():
+            rel = p.relative_to(PODCAST_DIR).as_posix()
+            return {"file": rel, "path": str(p), "size_mb": round(p.stat().st_size / (1024 * 1024), 2)}
+    return None
 
 
 def _load_state() -> dict[str, Any]:
@@ -117,6 +228,7 @@ def _load_all_items() -> dict[str, Any]:
             "title": r.get("title") or r.get("identifier") or "",
             "creator": r.get("creator") or "",
             "hours": float(r["est_hours"]) if r.get("est_hours") else 0.0,
+            "minutes": _minutes(float(r["est_hours"]) * 3600.0) if r.get("est_hours") else 0.0,
             "episodes": int(r["audio_files"]) if r.get("audio_files") else 0,
             "license_status": "ALLOW_CC_COMMERCIAL",
             "license_note": r.get("licenseurl") or "",
@@ -126,8 +238,10 @@ def _load_all_items() -> dict[str, Any]:
             "rss_url": "",
             "formats": r.get("formats") or "",
             "probe": probes.get(audio_url) or probes.get(key),
-            "downloaded": downloads.get(audio_url) or downloads.get(key),
+            "downloaded": _existing_download(audio_url, downloads) or downloads.get(key),
         })
+        if items[-1]["probe"] and items[-1]["probe"].get("duration_sec"):
+            items[-1]["sample_minutes"] = _minutes(items[-1]["probe"]["duration_sec"])
 
     for r in rss:
         url = r.get("url") or ""
@@ -138,6 +252,7 @@ def _load_all_items() -> dict[str, Any]:
             "title": r.get("feed") or url,
             "creator": r.get("author") or "",
             "hours": float(r["hours"]) if r.get("hours") else 0.0,
+            "minutes": _minutes(float(r["hours"]) * 3600.0) if r.get("hours") else 0.0,
             "episodes": int(r["episodes"]) if r.get("episodes") else 0,
             "license_status": r.get("license_status") or "UNKNOWN",
             "license_note": r.get("license_tag") or r.get("copyright") or r.get("cc_snippet") or "",
@@ -160,6 +275,7 @@ def _load_all_items() -> dict[str, Any]:
             "title": r.get("title") or url,
             "creator": r.get("channel") or "",
             "hours": round(sec / 3600.0, 2),
+            "minutes": _minutes(sec),
             "episodes": 1,
             "license_status": "ALLOW_CC_COMMERCIAL",
             "license_note": r.get("license") or "YouTube CC-BY",
@@ -174,22 +290,34 @@ def _load_all_items() -> dict[str, Any]:
 
     for c in state.get("custom_items", []):
         u = c.get("audio_url") or c.get("rss_url") or ""
-        items.insert(0, {
+        probe = probes.get(u) or probes.get(c["key"])
+        item = {
             **c,
-            "probe": probes.get(u) or probes.get(c["key"]),
-            "downloaded": downloads.get(u) or downloads.get(c["key"]),
-        })
+            "probe": probe,
+            "downloaded": _existing_download(c.get("audio_url") or "", downloads) or downloads.get(c["key"]),
+        }
+        if not item.get("minutes"):
+            sec = float((probe or {}).get("duration_sec") or 0.0) or (float(c.get("hours") or 0.0) * 3600.0)
+            item["minutes"] = _minutes(sec)
+        items.insert(0, item)
 
+    folder = _folder_inventory()
     return {
         "items": items,
         "podcast_dir": str(PODCAST_DIR),
-        "downloaded_count": len(downloads),
+        "scout_dir": str(SCOUT_DIR),
+        "downloaded_count": folder["file_count"],
+        "scout_count": folder.get("scout_count") or 0,
+        "folder_minutes": folder["total_minutes"],
+        "scout_minutes": folder.get("scout_minutes") or 0,
+        "folder_hours": folder["total_hours"],
         "probed_count": len(probes),
+        "folder": folder,
     }
 
 
 def _parse_rss_episodes(rss_url: str, limit: int = 25) -> dict[str, Any]:
-    raw = _http_get(rss_url, timeout=18.0, max_bytes=2_500_000)
+    raw = _fetch_bytes(rss_url, timeout=18.0, max_bytes=2_500_000)
     text = raw.decode("utf-8", errors="replace")
     parts = re.split(r"<item[\s>]", text, flags=re.I)
     head = parts[0]
@@ -217,10 +345,13 @@ def _parse_rss_episodes(rss_url: str, limit: int = 25) -> dict[str, Any]:
         ep_title = _tag(chunk, r"<title[^>]*>(.*?)</title>")[:160] or "Episode"
         dur = _tag(chunk, r"<itunes:duration[^>]*>(.*?)</itunes:duration>")[:32]
         pub = _tag(chunk, r"<pubDate[^>]*>(.*?)</pubDate>")[:32]
+        sec = _parse_duration_sec(dur)
         episodes.append({
             "title": ep_title,
             "audio_url": ep_url,
             "duration": dur,
+            "duration_sec": sec,
+            "minutes": _minutes(sec),
             "pub_date": pub,
         })
     return {
@@ -338,6 +469,7 @@ def _probe_audio_url(url: str, sample_sec: int = 20) -> dict[str, Any]:
         "bit_rate_kbps": kbps,
         "channels": ch,
         "duration_sec": dur,
+        "minutes": _minutes(dur),
         "codec": codec,
         "seek_sec": round(seek_s, 1),
         "bandwidth_khz": bw,
@@ -349,6 +481,115 @@ def _probe_audio_url(url: str, sample_sec: int = 20) -> dict[str, Any]:
         "gender": gender,
         "preview_url": f"/api/preview/{h}.wav?t={int(time.time())}",
     }
+
+
+def _session_fit(mins: float) -> float:
+    """Prefer ~30-50 min sessions so two files land near the 30-90 min spec."""
+    if mins <= 0:
+        return 0.0
+    if 28.0 <= mins <= 52.0:
+        return 28.0 - abs(mins - 40.0) * 0.35
+    if 20.0 <= mins < 28.0 or 52.0 < mins <= 70.0:
+        return 12.0 - abs(mins - 40.0) * 0.15
+    if 12.0 <= mins < 20.0 or 70.0 < mins <= 90.0:
+        return 4.0
+    return 0.0
+
+
+def _pair_total_fit(total: float) -> float:
+    if 55.0 <= total <= 90.0:
+        return 36.0 - abs(total - 75.0) * 0.25
+    if 40.0 <= total < 55.0 or 90.0 < total <= 105.0:
+        return 14.0
+    if 30.0 <= total < 40.0:
+        return 6.0
+    return -25.0
+
+
+def _suggest_episodes(episodes: list[dict[str, Any]], license_status: str = "") -> dict[str, Any]:
+    """Pick a small diverse set: studio PASS, 2 sessions, ~30-90 min, not the whole show."""
+    ranked: list[dict[str, Any]] = []
+    for i, ep in enumerate(episodes):
+        if ep.get("downloaded"):
+            continue
+        probe = ep.get("probe") or {}
+        verdict = str(probe.get("verdict") or "")
+        if verdict not in ("PASS", "BORDERLINE"):
+            continue
+        mins = float(ep.get("minutes") or probe.get("minutes") or 0.0)
+        if mins and mins < 8.0:
+            continue
+        gender = str(probe.get("gender") or "U")
+        score = 0.0
+        reasons: list[str] = []
+        if verdict == "PASS":
+            score += 50
+            reasons.append("studio PASS")
+        else:
+            score += 12
+            reasons.append("borderline, only if needed")
+        if gender == "F":
+            score += 20
+            reasons.append("female voice for balance")
+        elif gender == "M":
+            score += 14
+            reasons.append("male studio voice")
+        fit = _session_fit(mins)
+        score += fit
+        if fit >= 12:
+            reasons.append("session length near 30-50 min")
+        if license_status == "ALLOW_CC_COMMERCIAL":
+            score += 10
+            reasons.append("CC-safe license")
+        ranked.append({
+            "index": i,
+            "score": round(score, 2),
+            "minutes": mins,
+            "gender": gender,
+            "verdict": verdict,
+            "reasons": reasons,
+            "title": ep.get("title") or "",
+        })
+    ranked.sort(key=lambda r: (r["verdict"] == "PASS", r["score"], -abs((r["minutes"] or 40.0) - 40.0)), reverse=True)
+    pool = [r for r in ranked if r["verdict"] == "PASS"] or ranked
+    picks: list[dict[str, Any]] = []
+    if len(pool) == 1:
+        picks = [pool[0]]
+    elif len(pool) >= 2:
+        best_pair: tuple[dict[str, Any], dict[str, Any]] | None = None
+        best_score = -1e9
+        for i, a in enumerate(pool):
+            for b in pool[i + 1:]:
+                total = float(a["minutes"] or 0.0) + float(b["minutes"] or 0.0)
+                pair_score = float(a["score"]) + float(b["score"]) + _pair_total_fit(total)
+                if a["gender"] in ("M", "F") and b["gender"] in ("M", "F") and a["gender"] != b["gender"]:
+                    pair_score += 8
+                if pair_score > best_score:
+                    best_score = pair_score
+                    best_pair = (a, b)
+        if best_pair:
+            picks = [best_pair[0], best_pair[1]]
+    total = sum(float(p["minutes"] or 0.0) for p in picks)
+    note = (
+        "Suggested 2 sessions from this show, about 30-90 min total, studio PASS first. "
+        "The spec wants many speakers, not every episode of one show."
+    )
+    if not picks:
+        note = "No studio PASS files yet. Auto-scan quality first; rejects stay unselected."
+    return {
+        "indexes": [p["index"] for p in picks],
+        "picks": picks,
+        "suggested_minutes": round(total, 1),
+        "note": note,
+    }
+
+
+def _sample_probe_targets(episodes: list[dict[str, Any]], limit: int = 10) -> list[str]:
+    pending = [ep for ep in episodes if ep.get("audio_url") and not ep.get("probe")]
+    if len(pending) <= limit:
+        return [ep["audio_url"] for ep in pending]
+    step = len(pending) / float(limit)
+    return [pending[int(i * step)]["audio_url"] for i in range(limit)]
 
 
 def _register_in_sources_csv(dst_path: Path, show: str, episode: str, gender: str, license_tier: str, license_note: str) -> None:
@@ -392,7 +633,7 @@ class RssReq(BaseModel):
 
 class ArchiveReq(BaseModel):
     identifier: str
-    limit: int = 40
+    limit: int = 80
 
 
 class AddUrlReq(BaseModel):
@@ -411,6 +652,16 @@ class DownloadReq(BaseModel):
     license_note: str = ""
 
 
+class BatchDownloadReq(BaseModel):
+    items: list[DownloadReq]
+
+
+class ProbeBatchReq(BaseModel):
+    urls: list[str]
+    key: str = ""
+    limit: int = 10
+
+
 @app.get("/", response_class=HTMLResponse)
 def index() -> str:
     return HTML_PAGE
@@ -419,6 +670,11 @@ def index() -> str:
 @app.get("/api/items")
 def api_items() -> dict[str, Any]:
     return _load_all_items()
+
+
+@app.get("/api/folder")
+def api_folder() -> dict[str, Any]:
+    return _folder_inventory()
 
 
 @app.post("/api/scan/archive")
@@ -451,7 +707,7 @@ def api_add(req: AddUrlReq) -> dict[str, Any]:
         key = f"rss:{hashlib.sha1(u.encode()).hexdigest()[:12]}"
         item = {
             "key": key, "source": "rss", "title": req.title or info["show"], "creator": "",
-            "hours": 0.0, "episodes": len(info["episodes"]), "license_status": info["license_status"],
+            "hours": 0.0, "minutes": 0.0, "episodes": len(info["episodes"]), "license_status": info["license_status"],
             "license_note": info["license_note"], "email": info["email"], "page_url": u,
             "audio_url": "", "rss_url": u, "formats": "rss",
         }
@@ -459,7 +715,7 @@ def api_add(req: AddUrlReq) -> dict[str, Any]:
         key = f"audio:{hashlib.sha1(u.encode()).hexdigest()[:12]}"
         item = {
             "key": key, "source": "archive", "title": req.title or Path(urllib.parse.urlparse(u).path).name or u,
-            "creator": "Custom URL", "hours": 0.0, "episodes": 1, "license_status": "UNKNOWN",
+            "creator": "Custom URL", "hours": 0.0, "minutes": 0.0, "episodes": 1, "license_status": "UNKNOWN",
             "license_note": u, "email": "", "page_url": u, "audio_url": u, "rss_url": "", "formats": "direct",
         }
     state["custom_items"] = [x for x in state.get("custom_items", []) if x["key"] != key]
@@ -474,7 +730,7 @@ def api_archive_files(req: ArchiveReq) -> dict[str, Any]:
     if not ident:
         raise HTTPException(status_code=400, detail="Invalid Archive.org identifier")
     url = f"https://archive.org/metadata/{urllib.parse.quote(ident)}"
-    meta = json.loads(_http_get(url, timeout=20.0).decode("utf-8", errors="replace"))
+    meta = json.loads(_fetch_bytes(url, timeout=20.0).decode("utf-8", errors="replace"))
     state = _load_state()
     probes = state.get("probes", {})
     downloads = state.get("downloads", {})
@@ -483,17 +739,29 @@ def api_archive_files(req: ArchiveReq) -> dict[str, Any]:
         name = str(f.get("name") or "")
         if f.get("source") == "original" and name.lower().endswith((".flac", ".wav", ".mp3", ".m4a", ".ogg", ".opus")):
             aurl = f"https://archive.org/download/{ident}/{urllib.parse.quote(name)}"
+            sec = _parse_duration_sec(f.get("length"))
+            probe = probes.get(aurl)
+            if not sec and probe:
+                sec = float(probe.get("duration_sec") or 0.0)
             files.append({
                 "title": name,
                 "audio_url": aurl,
                 "duration": str(f.get("length") or ""),
+                "duration_sec": sec,
+                "minutes": _minutes(sec),
                 "pub_date": str(f.get("format") or ""),
-                "probe": probes.get(aurl),
-                "downloaded": downloads.get(aurl),
+                "probe": probe,
+                "downloaded": _existing_download(aurl, downloads),
             })
             if len(files) >= req.limit:
                 break
-    return {"identifier": ident, "episodes": files}
+    return {
+        "identifier": ident,
+        "episodes": files,
+        "total_minutes": round(sum(float(f.get("minutes") or 0.0) for f in files), 1),
+        "suggestion": _suggest_episodes(files, "ALLOW_CC_COMMERCIAL"),
+        "probe_targets": _sample_probe_targets(files, 10),
+    }
 
 
 @app.post("/api/rss/episodes")
@@ -505,7 +773,13 @@ def api_rss_episodes(req: RssReq) -> dict[str, Any]:
     downloads = state.get("downloads", {})
     for ep in data["episodes"]:
         ep["probe"] = probes.get(ep["audio_url"])
-        ep["downloaded"] = downloads.get(ep["audio_url"])
+        if not ep.get("duration_sec") and ep["probe"]:
+            ep["duration_sec"] = float(ep["probe"].get("duration_sec") or 0.0)
+            ep["minutes"] = _minutes(ep["duration_sec"])
+        ep["downloaded"] = _existing_download(ep["audio_url"], downloads)
+    data["total_minutes"] = round(sum(float(ep.get("minutes") or 0.0) for ep in data["episodes"]), 1)
+    data["suggestion"] = _suggest_episodes(data["episodes"], data.get("license_status") or "")
+    data["probe_targets"] = _sample_probe_targets(data["episodes"], 10)
     return data
 
 
@@ -521,6 +795,34 @@ def api_probe(req: ProbeReq) -> dict[str, Any]:
     return res
 
 
+@app.post("/api/probe/batch")
+def api_probe_batch(req: ProbeBatchReq) -> dict[str, Any]:
+    urls = []
+    for raw in req.urls[: max(1, min(req.limit, 12))]:
+        urls.append(_validate_http_url(raw))
+    state = _load_state()
+    probes = state.setdefault("probes", {})
+    results = []
+    for u in urls:
+        if u in probes:
+            results.append({"url": u, "probe": probes[u], "cached": True})
+            continue
+        try:
+            res = _probe_audio_url(u)
+            probes[u] = res
+            results.append({"url": u, "probe": res, "cached": False})
+        except HTTPException as exc:
+            results.append({"url": u, "error": str(exc.detail), "cached": False})
+        except Exception as exc:
+            results.append({"url": u, "error": str(exc), "cached": False})
+    if req.key and results:
+        last_ok = next((r["probe"] for r in reversed(results) if r.get("probe")), None)
+        if last_ok:
+            probes[req.key] = last_ok
+    _save_state(state)
+    return {"results": results, "probed": sum(1 for r in results if r.get("probe"))}
+
+
 @app.get("/api/preview/{filename}")
 def api_preview(filename: str) -> FileResponse:
     if not re.fullmatch(r"[0-9a-f]{16}\.wav", filename):
@@ -531,33 +833,82 @@ def api_preview(filename: str) -> FileResponse:
     return FileResponse(p, media_type="audio/wav")
 
 
-@app.post("/api/download")
-def api_download(req: DownloadReq) -> dict[str, Any]:
+def _download_one(req: DownloadReq) -> dict[str, Any]:
     u = _validate_http_url(req.url)
     PODCAST_DIR.mkdir(parents=True, exist_ok=True)
-    ext = Path(urllib.parse.urlparse(u).path).suffix.lower()
-    if ext not in (".mp3", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".wav"):
+    parsed = urllib.parse.urlparse(u)
+    orig_name = Path(urllib.parse.unquote(parsed.path)).name
+    ext = Path(orig_name).suffix.lower()
+    if ext not in AUDIO_SAVE_EXTS:
         ext = ".mp3"
-    base = slug(f"{req.show}_{req.episode}" if req.show or req.episode else Path(urllib.parse.urlparse(u).path).stem)
-    h = hashlib.sha1(u.encode()).hexdigest()[:8]
-    dst = PODCAST_DIR / f"{base}_{h}{ext}"
+    h = _url_hash(u)
+    existing = _existing_download(u, _load_state().get("downloads", {}))
+    if existing:
+        info = ffprobe(Path(existing["path"]))
+        existing["minutes"] = _minutes(info.get("duration_sec") or 0.0)
+        existing["duration_sec"] = info.get("duration_sec") or 0.0
+        existing["already_present"] = True
+        return existing
+    stem = slug(Path(orig_name).stem) or slug(req.episode) or slug(req.show) or "audio"
+    show_dir = SCOUT_DIR / (slug(req.show) or "misc")
+    show_dir.mkdir(parents=True, exist_ok=True)
+    dst = show_dir / f"{stem}_{h}{ext}"
     tmp = dst.with_suffix(ext + ".partial")
     http_req = urllib.request.Request(u, headers={"User-Agent": UA})
-    with urllib.request.urlopen(http_req, timeout=120) as resp, tmp.open("wb") as out_f:
-        while True:
-            chunk = resp.read(256 * 1024)
-            if not chunk:
-                break
-            out_f.write(chunk)
+    try:
+        with _urlopen(http_req, timeout=180) as resp, tmp.open("wb") as out_f:
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                out_f.write(chunk)
+    except Exception as exc:
+        if tmp.exists():
+            tmp.unlink()
+        raise HTTPException(status_code=502, detail=f"Download failed: {exc}") from exc
     tmp.replace(dst)
-    _register_in_sources_csv(dst, req.show, req.episode, req.gender, req.license_tier, req.license_note or u)
-    rec = {"file": dst.name, "path": str(dst), "size_mb": round(dst.stat().st_size / (1024 * 1024), 2)}
+    _register_in_sources_csv(dst, req.show, req.episode or Path(orig_name).stem, req.gender, req.license_tier, req.license_note or u)
+    info = ffprobe(dst)
+    rec = {
+        "file": dst.relative_to(PODCAST_DIR).as_posix(),
+        "path": str(dst),
+        "size_mb": round(dst.stat().st_size / (1024 * 1024), 2),
+        "duration_sec": info.get("duration_sec") or 0.0,
+        "minutes": _minutes(info.get("duration_sec") or 0.0),
+        "already_present": False,
+    }
     state = _load_state()
     state.setdefault("downloads", {})[u] = rec
-    if req.key:
-        state["downloads"][req.key] = rec
     _save_state(state)
     return rec
+
+
+@app.post("/api/download")
+def api_download(req: DownloadReq) -> dict[str, Any]:
+    rec = _download_one(req)
+    rec["folder"] = _folder_inventory()
+    return rec
+
+
+@app.post("/api/download/batch")
+def api_download_batch(req: BatchDownloadReq) -> dict[str, Any]:
+    saved, failed = [], []
+    for item in req.items:
+        try:
+            saved.append(_download_one(item))
+        except HTTPException as exc:
+            failed.append({"url": item.url, "error": str(exc.detail)})
+        except Exception as exc:
+            failed.append({"url": item.url, "error": str(exc)})
+    folder = _folder_inventory()
+    return {
+        "saved": saved,
+        "failed": failed,
+        "saved_count": len(saved),
+        "failed_count": len(failed),
+        "saved_minutes": round(sum(float(x.get("minutes") or 0.0) for x in saved), 1),
+        "folder": folder,
+    }
 
 
 HTML_PAGE = r"""<!doctype html>
@@ -611,6 +962,12 @@ HTML_PAGE = r"""<!doctype html>
   .episodes { margin-top:12px; border-top:1px solid var(--bd); padding-top:10px; display:flex; flex-direction:column; gap:8px; }
   .ep { background:#0f141c; border:1px solid var(--bd); border-radius:8px; padding:10px 12px; }
   .ep-top { display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; align-items:center; }
+  .mins { color:#fff; font-weight:800; background:#1f3a5f; border:1px solid #388bfd; padding:2px 8px; border-radius:999px; font-size:12px; }
+  .folder { background:var(--card); border:1px solid var(--bd); border-radius:10px; padding:12px 14px; margin-bottom:14px; }
+  .folder table { width:100%; border-collapse:collapse; font-size:12px; }
+  .folder th, .folder td { text-align:left; padding:5px 6px; border-bottom:1px solid var(--bd); }
+  .folder th { color:var(--mu); font-weight:600; }
+  .ep input[type=checkbox] { width:16px; height:16px; }
   audio { height:32px; width:260px; max-width:100%; }
   #toast { position:fixed; bottom:18px; right:18px; background:#1f6feb; color:#fff; padding:10px 16px; border-radius:10px; font-weight:600; display:none; box-shadow:0 8px 24px rgba(0,0,0,.45); z-index:99; }
   .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,.65); display:none; align-items:center; justify-content:center; z-index:90; padding:16px; }
@@ -623,7 +980,7 @@ HTML_PAGE = r"""<!doctype html>
   <header>
     <div>
       <h1>Pashmak Studio Scout</h1>
-      <div class="sub">Discover, 20-second Studio QA check (48 kHz BW · Periodicity · HNR · Gender), listen inline, and 1-click download into <code>podcast-data/</code></div>
+      <div class="sub">Auto-scan studio quality, suggest a small diverse set, then save only those files into <code>podcast-data/scout/</code></div>
     </div>
     <div class="actions">
       <button class="primary" onclick="runScan('archive', this)">Scan Archive.org (CC-BY/CC0/PD)</button>
@@ -633,6 +990,7 @@ HTML_PAGE = r"""<!doctype html>
   </header>
 
   <div class="kpis" id="kpis"></div>
+  <div class="folder" id="folderBox"></div>
 
   <div class="bar-row">
     <input class="grow" id="addUrl" placeholder="Paste ANY Persian RSS feed URL or direct MP3/M4A/FLAC URL to check quality & download..." />
@@ -707,7 +1065,32 @@ function renderKpis() {
     <div class="kpi"><div class="lbl">Commercial-Safe CC</div><div class="val" style="color:var(--gn)">${cc}</div></div>
     <div class="kpi"><div class="lbl">RSS w/ Host Email</div><div class="val" style="color:var(--ac)">${emails}</div></div>
     <div class="kpi"><div class="lbl">Probed Studio PASS</div><div class="val" style="color:var(--gn)">${pass} <span class="sub">/ ${DATA.probed_count||0}</span></div></div>
-    <div class="kpi"><div class="lbl">Saved to podcast-data/</div><div class="val">${DATA.downloaded_count||0}</div></div>
+    <div class="kpi"><div class="lbl">In podcast-data/</div><div class="val">${DATA.downloaded_count||0} <span class="sub">files</span></div></div>
+    <div class="kpi"><div class="lbl">Scout folder</div><div class="val" style="color:var(--gn)">${DATA.scout_count||0} <span class="sub">/ ${DATA.scout_minutes||0} min</span></div></div>
+  `;
+  renderFolder();
+}
+
+function fmtMin(sec, minutes) {
+  const m = (minutes || minutes === 0) ? Number(minutes) : (Number(sec||0) / 60);
+  if (!m) return '';
+  return m >= 60 ? `${m.toFixed(1)} min (${(m/60).toFixed(2)} h)` : `${m.toFixed(1)} min`;
+}
+
+function renderFolder() {
+  const folder = DATA.folder || { files: [] };
+  const rows = (folder.files || []).slice(0, 12).map(f =>
+    `<tr><td>${esc(f.file)}</td><td><strong>${fmtMin(f.duration_sec, f.minutes)}</strong></td><td>${esc(f.sample_rate)} Hz</td><td>${esc(f.bit_rate_kbps)} kbps</td></tr>`
+  ).join('');
+  document.getElementById('folderBox').innerHTML = `
+    <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+      <strong>podcast-data/ folder</strong>
+      <span class="sub">${folder.file_count||0} files · <strong>${folder.total_minutes||0} min</strong> · scout ${folder.scout_count||0} files / ${folder.scout_minutes||0} min</span>
+    </div>
+    <div class="sub" style="margin-bottom:8px">${esc(folder.scout_dir || DATA.scout_dir || '')}</div>
+    <table><thead><tr><th>File</th><th>Minutes</th><th>Rate</th><th>Bitrate</th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="4">No audio in the folder yet.</td></tr>'}</tbody></table>
+    ${(folder.files||[]).length > 12 ? `<div class="sub" style="margin-top:6px">Showing longest 12 of ${folder.files.length} files.</div>` : ''}
   `;
 }
 
@@ -741,6 +1124,7 @@ function probeHtml(p) {
       <span class="pill">HNR: <strong>${p.hnr}</strong></span>
       <span class="pill">SNR: <strong>${p.snr_proxy_db} dB</strong></span>
       <span class="pill">${p.sample_rate||'?'} Hz · ${p.bit_rate_kbps||'?'} kbps · @${p.seek_sec}s</span>
+      ${p.duration_sec ? `<span class="mins">${fmtMin(p.duration_sec, p.minutes)}</span>` : ''}
       ${notes ? `<span style="color:${p.verdict==='REJECT'?'var(--rd)':'var(--am)'}">${esc(notes)}</span>` : ''}
     </div>
     <audio controls preload="none" src="${esc(p.preview_url)}"></audio>
@@ -776,7 +1160,8 @@ function render() {
           <div class="meta">
             <span class="badge ${srcCls}">${esc(x.source.toUpperCase())}</span>
             <span class="badge ${licCls}">${esc(x.license_status)}</span>
-            ${x.hours ? `<span><strong>${x.hours} h</strong></span>` : ''}
+            ${x.minutes ? `<span class="mins">${fmtMin(0, x.minutes)}</span>` : (x.hours ? `<span class="mins">${fmtMin(x.hours*3600, x.hours*60)}</span>` : '')}
+            ${x.sample_minutes ? `<span>sample ${fmtMin(0, x.sample_minutes)}</span>` : ''}
             ${x.episodes ? `<span>${x.episodes} eps/files</span>` : ''}
             ${x.creator ? `<span>Host: <strong>${esc(x.creator)}</strong></span>` : ''}
             ${x.email ? `<span>Email: <code>${esc(x.email)}</code></span>` : ''}
@@ -787,7 +1172,7 @@ function render() {
         <div class="actions">
           ${x.audio_url ? `<button class="primary" onclick='probeUrl(${JSON.stringify(x.audio_url)}, ${JSON.stringify(x.key)}, this)'>Check Quality (20s)</button>` : ''}
           ${x.source === 'archive' && x.key.startsWith('archive:') && x.episodes > 1 ? `<button onclick='loadArchiveFiles(${JSON.stringify(x.key.slice(8))}, ${JSON.stringify(x.key)}, this)'>${EP_CACHE[x.key] ? "Hide Files" : "Browse "+x.episodes+" Files"}</button>` : ''}
-          ${x.audio_url ? `<button class="green" onclick='downloadAudio(${JSON.stringify({url:x.audio_url, key:x.key, show:x.title, episode:x.formats, gender:(x.probe&&x.probe.gender)||"", license_tier:x.license_status==="ALLOW_CC_COMMERCIAL"?"tier_a_owned_clean":"pending_review", license_note:x.license_note||x.page_url})}, this)'>${x.downloaded ? "Saved ("+x.downloaded.size_mb+" MB)" : "Download to podcast-data/"}</button>` : ''}
+          ${x.audio_url ? `<button class="green" onclick='downloadAudio(${JSON.stringify({url:x.audio_url, key:x.key, show:x.title, episode:x.title, gender:(x.probe&&x.probe.gender)||"", license_tier:x.license_status==="ALLOW_CC_COMMERCIAL"?"tier_a_owned_clean":"pending_review", license_note:x.license_note||x.page_url})}, this)'>${x.downloaded ? "In folder ("+(x.downloaded.minutes||'?')+" min)" : "Save to scout/"}</button>` : ''}
           ${x.rss_url ? `<button class="primary" onclick='loadEpisodes(${JSON.stringify(x.rss_url)}, ${JSON.stringify(x.key)}, this)'>${eps ? "Hide Episodes" : "Browse & Check Episodes"}</button>` : ''}
           ${x.email ? `<button onclick='openEmail(${JSON.stringify(x.title)}, ${JSON.stringify(x.email)})'>License Email</button>` : ''}
         </div>
@@ -799,35 +1184,76 @@ function render() {
   }).join('') || '<div class="item">No items match your filters. Click "Scan Archive.org" or paste an RSS URL above.</div>';
 }
 
+function episodePayload(parent, ep) {
+  return {url:ep.audio_url, key:parent.key, show:parent.title, episode:ep.title, gender:(ep.probe&&ep.probe.gender)||"", license_tier:parent.license_status==="ALLOW_CC_COMMERCIAL"?"tier_a_owned_clean":"pending_review", license_note:parent.license_note||parent.rss_url||parent.page_url};
+}
+
 function renderEpisodes(parent, data, cacheKey) {
-  return `<div class="episodes">
-    <div class="sub">Showing ${data.episodes.length} files/episodes — click <strong>Check Quality (20s)</strong> to test studio clarity &amp; listen before downloading:</div>
-    ${data.episodes.map((ep, i) => `
-      <div class="ep">
+  const totalMin = data.total_minutes || data.episodes.reduce((s, ep) => s + Number(ep.minutes || (ep.probe && ep.probe.minutes) || 0), 0);
+  const sug = data.suggestion || { indexes: [], note: '', suggested_minutes: 0 };
+    const sugSet = new Set(sug.indexes || []);
+    return `<div class="episodes">
+    <div class="sub">Showing ${data.episodes.length} files/episodes · <strong>${Number(totalMin||0).toFixed(1)} min</strong> listed. ${esc(sug.note || '')} Suggested: <strong>${(sug.indexes||[]).length} files / ${sug.suggested_minutes||0} min</strong>.</div>
+    <div class="actions" style="margin:8px 0">
+      <button class="primary" onclick='autoScanShow(${JSON.stringify(cacheKey)}, ${JSON.stringify(parent.key)}, this)'>Auto-scan quality</button>
+      <button onclick='selectSuggested(${JSON.stringify(cacheKey)})'>Select suggested</button>
+      <button onclick='toggleEpisodeChecks(${JSON.stringify(cacheKey)}, false)'>Clear</button>
+      <button class="green" onclick='downloadSuggested(${JSON.stringify(cacheKey)}, ${JSON.stringify(parent.key)}, this)'>Save suggested to scout/</button>
+      <button class="green" onclick='downloadSelected(${JSON.stringify(cacheKey)}, ${JSON.stringify(parent.key)}, this)'>Save selected to scout/</button>
+    </div>
+    ${data.episodes.map((ep, i) => {
+      const mins = ep.minutes || (ep.probe && ep.probe.minutes) || 0;
+      const suggested = sugSet.has(i);
+      return `
+      <div class="ep" style="${suggested ? 'border-color:#3fb950' : ''}">
         <div class="ep-top">
-          <div>
-            <strong class="fa">${esc(ep.title)}</strong>
-            <span class="sub" style="margin-left:8px">${esc(ep.duration)} · ${esc(ep.pub_date)}</span>
+          <div style="display:flex;gap:8px;align-items:flex-start">
+            <input type="checkbox" class="ep-check" data-cache="${esc(cacheKey)}" data-idx="${i}" />
+            <div>
+              <strong class="fa">${esc(ep.title)}</strong>
+              ${suggested ? '<span class="badge b-pass" style="margin-left:8px">SUGGESTED</span>' : ''}
+              <span class="mins" style="margin-left:8px">${mins ? fmtMin(ep.duration_sec, mins) : 'minutes unknown'}</span>
+              <span class="sub" style="margin-left:8px">${esc(ep.pub_date)}</span>
+            </div>
           </div>
           <div class="actions">
             <button class="primary" onclick='probeEpisode(${JSON.stringify(cacheKey)}, ${i}, ${JSON.stringify(parent.key)}, this)'>Check Quality (20s)</button>
-            <button class="green" onclick='downloadAudio(${JSON.stringify({url:ep.audio_url, key:parent.key, show:parent.title, episode:ep.title, gender:(ep.probe&&ep.probe.gender)||"", license_tier:parent.license_status==="ALLOW_CC_COMMERCIAL"?"tier_a_owned_clean":"pending_review", license_note:parent.license_note||parent.rss_url||parent.page_url})}, this)'>${ep.downloaded ? "Saved ("+ep.downloaded.size_mb+" MB)" : "Download to podcast-data/"}</button>
+            <button class="green" onclick='downloadAudio(${JSON.stringify(episodePayload(parent, ep))}, this)'>${ep.downloaded ? "In folder ("+(ep.downloaded.minutes||mins||'?')+" min)" : "Save to scout/"}</button>
           </div>
         </div>
         ${probeHtml(ep.probe)}
-      </div>
-    `).join('')}
+      </div>`;
+    }).join('')}
   </div>`;
+}
+
+function toggleEpisodeChecks(cacheKey, on) {
+  document.querySelectorAll('.ep-check').forEach(el => { if (el.dataset.cache === cacheKey) el.checked = on; });
+}
+
+function selectedEpisodePayloads(cacheKey, parentKey) {
+  const parent = (DATA.items || []).find(x => x.key === parentKey) || { key: parentKey, title: '', license_status: '', license_note: '', rss_url: '', page_url: '' };
+  const data = EP_CACHE[cacheKey];
+  if (!data) return [];
+  const picked = [];
+  document.querySelectorAll('.ep-check').forEach(el => {
+    if (el.dataset.cache === cacheKey && el.checked) {
+      const ep = data.episodes[Number(el.dataset.idx)];
+      if (ep) picked.push(episodePayload(parent, ep));
+    }
+  });
+  return picked;
 }
 
 async function loadArchiveFiles(ident, parentKey, btn) {
   if (EP_CACHE[parentKey]) { delete EP_CACHE[parentKey]; render(); return; }
   btn.disabled = true; toast('Loading Archive.org audio files...');
   try {
-    const r = await fetch('/api/archive/files', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({identifier:ident, limit:40}) });
+    const r = await fetch('/api/archive/files', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({identifier:ident, limit:80}) });
     if (!r.ok) throw new Error(await r.text());
     EP_CACHE[parentKey] = await r.json();
     render();
+    await autoScanShow(parentKey, parentKey);
   } catch (e) { toast('Archive files error: ' + e.message); }
   finally { btn.disabled = false; }
 }
@@ -860,10 +1286,11 @@ async function loadEpisodes(rssUrl, key, btn) {
   if (EP_CACHE[rssUrl]) { delete EP_CACHE[rssUrl]; render(); return; }
   btn.disabled = true; toast('Fetching RSS episodes...');
   try {
-    const r = await fetch('/api/rss/episodes', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({rss_url:rssUrl, limit:20}) });
+    const r = await fetch('/api/rss/episodes', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({rss_url:rssUrl, limit:40}) });
     if (!r.ok) throw new Error(await r.text());
     EP_CACHE[rssUrl] = await r.json();
     render();
+    await autoScanShow(rssUrl, key);
   } catch (e) { toast('RSS error: ' + e.message); }
   finally { btn.disabled = false; }
 }
@@ -874,7 +1301,7 @@ async function probeUrl(url, key, btn) {
     const r = await fetch('/api/probe', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({url, key}) });
     if (!r.ok) throw new Error(await r.text());
     const p = await r.json();
-    toast(`Studio ${p.verdict}: BW ${p.bandwidth_khz} kHz · Per ${p.periodicity} · HNR ${p.hnr} · ${p.gender}`);
+    toast(`Studio ${p.verdict}: ${fmtMin(p.duration_sec, p.minutes)} · BW ${p.bandwidth_khz} kHz · Per ${p.periodicity} · HNR ${p.hnr} · ${p.gender}`);
     await loadItems();
   } catch (e) { toast('Probe failed: ' + e.message); }
   finally { btn.disabled = false; }
@@ -889,22 +1316,156 @@ async function probeEpisode(rssUrl, idx, parentKey, btn) {
     ep.probe = await r.json();
     const pItem = DATA.items.find(x => x.key === parentKey);
     if (pItem) pItem.probe = ep.probe;
-    toast(`Studio ${ep.probe.verdict}: BW ${ep.probe.bandwidth_khz} kHz · Per ${ep.probe.periodicity} · HNR ${ep.probe.hnr}`);
+    ep.minutes = ep.probe.minutes || (ep.probe.duration_sec ? ep.probe.duration_sec/60 : ep.minutes);
+    ep.duration_sec = ep.probe.duration_sec || ep.duration_sec;
+    toast(`Studio ${ep.probe.verdict}: ${fmtMin(ep.probe.duration_sec, ep.probe.minutes)} · BW ${ep.probe.bandwidth_khz} kHz · Per ${ep.probe.periodicity} · HNR ${ep.probe.hnr}`);
+    const cache = EP_CACHE[rssUrl] || EP_CACHE[parentKey];
+    if (cache) cache.suggestion = suggestFromEpisodes(cache.episodes, (DATA.items.find(x => x.key === parentKey)||{}).license_status);
     renderKpis(); render();
   } catch (e) { toast('Probe failed: ' + e.message); }
   finally { btn.disabled = false; }
 }
 
 async function downloadAudio(payload, btn) {
-  btn.disabled = true; toast('Downloading full audio to podcast-data/ & registering in sources.csv...');
+  btn.disabled = true; toast('Saving full audio into podcast-data/scout/ ...');
   try {
     const r = await fetch('/api/download', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) });
     if (!r.ok) throw new Error(await r.text());
     const d = await r.json();
-    toast(`Saved ${d.file} (${d.size_mb} MB) + registered in sources.csv!`);
+    toast(`${d.already_present ? 'Already in folder' : 'Saved'} ${d.file} · ${fmtMin(d.duration_sec, d.minutes)} · ${d.size_mb} MB`);
     await loadItems();
-  } catch (e) { toast('Download failed: ' + e.message); }
+  } catch (e) { toast('Save failed: ' + e.message); }
   finally { btn.disabled = false; }
+}
+
+async function downloadBatch(payloads, btn) {
+  if (!payloads.length) { toast('No files selected.'); return; }
+  btn.disabled = true; toast(`Saving ${payloads.length} files into podcast-data/scout/ ...`);
+  try {
+    const r = await fetch('/api/download/batch', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({items: payloads}) });
+    if (!r.ok) throw new Error(await r.text());
+    const d = await r.json();
+    toast(`Saved ${d.saved_count} files · ${d.saved_minutes} min` + (d.failed_count ? ` · ${d.failed_count} failed` : ''));
+    await loadItems();
+  } catch (e) { toast('Batch save failed: ' + e.message); }
+  finally { btn.disabled = false; }
+}
+
+async function downloadSelected(cacheKey, parentKey, btn) {
+  await downloadBatch(selectedEpisodePayloads(cacheKey, parentKey), btn);
+}
+
+function sessionFit(mins) {
+  if (!mins) return 0;
+  if (mins >= 28 && mins <= 52) return 28 - Math.abs(mins - 40) * 0.35;
+  if ((mins >= 20 && mins < 28) || (mins > 52 && mins <= 70)) return 12 - Math.abs(mins - 40) * 0.15;
+  if ((mins >= 12 && mins < 20) || (mins > 70 && mins <= 90)) return 4;
+  return 0;
+}
+function pairTotalFit(total) {
+  if (total >= 55 && total <= 90) return 36 - Math.abs(total - 75) * 0.25;
+  if ((total >= 40 && total < 55) || (total > 90 && total <= 105)) return 14;
+  if (total >= 30 && total < 40) return 6;
+  return -25;
+}
+function suggestFromEpisodes(episodes, licenseStatus) {
+  const ranked = [];
+  (episodes || []).forEach((ep, i) => {
+    if (ep.downloaded) return;
+    const probe = ep.probe || {};
+    const verdict = probe.verdict || '';
+    if (verdict !== 'PASS' && verdict !== 'BORDERLINE') return;
+    const mins = Number(ep.minutes || probe.minutes || 0);
+    if (mins && mins < 8) return;
+    const gender = probe.gender || 'U';
+    let score = verdict === 'PASS' ? 50 : 12;
+    const reasons = [verdict === 'PASS' ? 'studio PASS' : 'borderline, only if needed'];
+    if (gender === 'F') { score += 20; reasons.push('female voice for balance'); }
+    else if (gender === 'M') { score += 14; reasons.push('male studio voice'); }
+    const fit = sessionFit(mins);
+    score += fit;
+    if (fit >= 12) reasons.push('session length near 30-50 min');
+    if (licenseStatus === 'ALLOW_CC_COMMERCIAL') { score += 10; reasons.push('CC-safe license'); }
+    ranked.push({ index:i, score, minutes:mins, gender, verdict, reasons, title: ep.title || '' });
+  });
+  ranked.sort((a,b) => (b.verdict === 'PASS') - (a.verdict === 'PASS') || b.score - a.score || Math.abs(a.minutes-40) - Math.abs(b.minutes-40));
+  const pool = ranked.filter(r => r.verdict === 'PASS');
+  const use = pool.length ? pool : ranked;
+  let picks = [];
+  if (use.length === 1) picks = [use[0]];
+  else if (use.length >= 2) {
+    let best = -1e9;
+    for (let i = 0; i < use.length; i++) {
+      for (let j = i + 1; j < use.length; j++) {
+        const a = use[i], b = use[j];
+        const total = (a.minutes || 0) + (b.minutes || 0);
+        let pairScore = a.score + b.score + pairTotalFit(total);
+        if ((a.gender === 'M' || a.gender === 'F') && (b.gender === 'M' || b.gender === 'F') && a.gender !== b.gender) pairScore += 8;
+        if (pairScore > best) { best = pairScore; picks = [a, b]; }
+      }
+    }
+  }
+  const total = picks.reduce((s, p) => s + (p.minutes || 0), 0);
+  return {
+    indexes: picks.map(p => p.index),
+    picks,
+    suggested_minutes: Math.round(total * 10) / 10,
+    note: picks.length ? 'Suggested 2 sessions from this show, about 30-90 min total, studio PASS first. The spec wants many speakers, not every episode of one show.' : 'No studio PASS files yet. Auto-scan quality first; rejects stay unselected.',
+  };
+}
+
+async function autoScanShow(cacheKey, parentKey, btn) {
+  const data = EP_CACHE[cacheKey];
+  if (!data) return;
+  const urls = data.probe_targets && data.probe_targets.length
+    ? data.probe_targets
+    : data.episodes.filter(ep => ep.audio_url && !ep.probe).slice(0, 10).map(ep => ep.audio_url);
+  if (!urls.length) {
+    data.suggestion = suggestFromEpisodes(data.episodes, (DATA.items.find(x => x.key === parentKey)||{}).license_status);
+    render();
+    return;
+  }
+  if (btn) btn.disabled = true;
+  toast(`Auto-scanning quality on ${urls.length} files...`);
+  try {
+    const r = await fetch('/api/probe/batch', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({urls, key:parentKey, limit:10}) });
+    if (!r.ok) throw new Error(await r.text());
+    const out = await r.json();
+    const byUrl = {};
+    (out.results || []).forEach(row => { if (row.probe) byUrl[row.url] = row.probe; });
+    data.episodes.forEach(ep => {
+      if (byUrl[ep.audio_url]) {
+        ep.probe = byUrl[ep.audio_url];
+        ep.duration_sec = ep.probe.duration_sec || ep.duration_sec;
+        ep.minutes = ep.probe.minutes || ep.minutes;
+      }
+    });
+    data.probe_targets = data.episodes.filter(ep => ep.audio_url && !ep.probe).slice(0, 10).map(ep => ep.audio_url);
+    data.suggestion = suggestFromEpisodes(data.episodes, (DATA.items.find(x => x.key === parentKey)||{}).license_status);
+    const passCount = data.episodes.filter(ep => ep.probe && ep.probe.verdict === 'PASS' && !ep.downloaded).length;
+    if (passCount < 2 && data.probe_targets.length) {
+      toast(`Need another quality pass. Suggested so far: ${data.suggestion.indexes.length} files.`);
+      render();
+      await autoScanShow(cacheKey, parentKey, btn);
+      return;
+    }
+    toast(`Quality scan done. Suggested ${data.suggestion.indexes.length} files / ${data.suggestion.suggested_minutes} min.`);
+    render();
+  } catch (e) { toast('Auto-scan failed: ' + e.message); }
+  finally { if (btn) btn.disabled = false; }
+}
+
+function selectSuggested(cacheKey) {
+  const data = EP_CACHE[cacheKey];
+  const sug = new Set((data && data.suggestion && data.suggestion.indexes) || []);
+  document.querySelectorAll('.ep-check').forEach(el => {
+    if (el.dataset.cache === cacheKey) el.checked = sug.has(Number(el.dataset.idx));
+  });
+}
+
+async function downloadSuggested(cacheKey, parentKey, btn) {
+  selectSuggested(cacheKey);
+  await downloadBatch(selectedEpisodePayloads(cacheKey, parentKey), btn);
 }
 
 function openEmail(show, email) {
