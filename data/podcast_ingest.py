@@ -1410,6 +1410,7 @@ def cmd_pack(args: argparse.Namespace) -> None:
         "approved": 0,
     }
     (out / "summary.json").write_text(json.dumps(summ, indent=2, ensure_ascii=False) + "\n")
+    _export_batch_csvs(out, manifest, speakers_roster)
     from data.podcast_catalog import update_catalog
     update_catalog(out, catalog_dir=cat_dir)
     print(f"catalog updated: {cat_dir / 'catalog.json'} & {cat_dir / 'dashboard.html'}")
@@ -1433,6 +1434,214 @@ WavLM-SV speaker check, transcripts from `{asr}`. Every row is `approved=false` 
 human listening; per-row `license_tier` comes from the uploader's sources.csv.
 Not for redistribution.
 """
+
+
+def _export_batch_csvs(out: Path, manifest: list[dict[str, Any]], speakers_roster: list[dict[str, Any]]) -> None:
+    """Write flat Excel/Pandas-friendly CSVs (`clips.csv`, `speakers.csv`, `recordings.csv`) for PC↔Kaggle sync."""
+    clip_cols = [
+        "id", "status", "reason", "speaker_id", "gender", "show", "episode", "recording_id",
+        "clip_index", "start_sec", "end_sec", "duration_sec", "length_bucket", "is_consecutive",
+        "prev_id", "hnr", "periodicity", "snr_proxy_db", "bandwidth_khz", "music_max", "fx_max",
+        "spk_sim", "purity", "asr_logprob", "cps", "lead_breath_ms", "style", "license_tier",
+        "license_note", "audio_path", "text",
+    ]
+    with (out / "clips.csv").open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=clip_cols)
+        w.writeheader()
+        for m in manifest:
+            w.writerow({k: m.get(k, "") for k in clip_cols})
+
+    spk_cols = [
+        "speaker_id", "gender", "gender_source", "median_f0_hz", "sessions_count",
+        "review_min", "share", "review_clips", "short", "core", "long",
+        "consecutive_pairs", "mean_hnr", "mean_snr_db", "recordings",
+    ]
+    with (out / "speakers.csv").open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=spk_cols)
+        w.writeheader()
+        for s in speakers_roster:
+            bk = s.get("buckets") or {}
+            w.writerow({
+                **{k: s.get(k, "") for k in spk_cols if k not in ("short", "core", "long", "recordings")},
+                "short": bk.get("short", 0),
+                "core": bk.get("core", 0),
+                "long": bk.get("long", 0),
+                "recordings": ";".join(s.get("recordings") or []),
+            })
+
+    by_rec: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for m in manifest:
+        by_rec[m["recording_id"]].append(m)
+    rec_cols = ["recording_id", "show", "episode", "license_tier", "clips", "review_clips", "review_min", "hold_clips", "hold_reasons"]
+    with (out / "recordings.csv").open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=rec_cols)
+        w.writeheader()
+        for rid, items in sorted(by_rec.items()):
+            rev = [x for x in items if x.get("status") == "review"]
+            hld = [x for x in items if x.get("status") != "review"]
+            first = items[0] if items else {}
+            hr = Counter(r for x in hld for r in str(x.get("reason") or "").split(",") if r)
+            w.writerow({
+                "recording_id": rid,
+                "show": first.get("show", ""),
+                "episode": first.get("episode", ""),
+                "license_tier": first.get("license_tier", ""),
+                "clips": len(items),
+                "review_clips": len(rev),
+                "review_min": round(sum(float(x.get("duration_sec", 0.0)) for x in rev) / 60.0, 2),
+                "hold_clips": len(hld),
+                "hold_reasons": ";".join(f"{k}:{v}" for k, v in hr.most_common()),
+            })
+
+
+def _merge_registries(local_path: Path, remote_path: Path) -> None:
+    """Merge remote HF `speaker_registry.npz` into local registry without losing local entries."""
+    rem = _load_speaker_registry(remote_path)
+    loc = _load_speaker_registry(local_path)
+    if not rem:
+        return
+    if not loc:
+        _save_speaker_registry(local_path, rem)
+        return
+    for sid, r_ent in rem.items():
+        if sid not in loc:
+            loc[sid] = r_ent
+        else:
+            l_ent = loc[sid]
+            new_m = r_ent["members"] - l_ent["members"]
+            if new_m:
+                tot = l_ent["count"] + r_ent["count"]
+                merged = l_ent["centroid"] * l_ent["count"] + r_ent["centroid"] * r_ent["count"]
+                l_ent["centroid"] = (merged / (np.linalg.norm(merged) + 1e-9)).astype(np.float32)
+                l_ent["count"] = tot
+                l_ent["members"].update(new_m)
+            l_ent.setdefault("shows", set()).update(r_ent.get("shows") or set())
+            if r_ent["gender_source"] == "manual" and l_ent["gender_source"] != "manual":
+                l_ent["gender"] = r_ent["gender"]
+                l_ent["gender_source"] = "manual"
+    _save_speaker_registry(local_path, loc)
+
+
+def pull_registry_from_hf(repo_id: str, cat_dir: Path) -> bool:
+    """Download `registry/speaker_registry.npz` from private HF repo and merge locally."""
+    from huggingface_hub import HfApi
+    api = HfApi()
+    try:
+        info = api.repo_info(repo_id, repo_type="dataset")
+    except Exception:
+        return False
+    if not getattr(info, "private", False):
+        raise SystemExit(f"Refusing to sync: {repo_id} is not private")
+    siblings = {f.rfilename for f in (info.siblings or [])}
+    if "registry/speaker_registry.npz" not in siblings:
+        return False
+    tmp_dir = cat_dir / "_hf_reg_tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        dl = Path(api.hf_hub_download(repo_id=repo_id, filename="registry/speaker_registry.npz", repo_type="dataset", local_dir=str(tmp_dir)))
+        _merge_registries(cat_dir / "speaker_registry.npz", dl)
+        return True
+    finally:
+        import shutil
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def cmd_sync(args: argparse.Namespace) -> None:
+    """Sync PC & Kaggle batches via private HF (`speaker_registry.npz` + CSVs + unified catalog/dashboard)."""
+    from huggingface_hub import HfApi
+    from data.podcast_catalog import update_catalog
+
+    root = Path(args.root).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    api = HfApi()
+    info = api.repo_info(args.repo, repo_type="dataset")
+    if not getattr(info, "private", False):
+        raise SystemExit(f"Refusing to sync: {args.repo} is not private")
+    siblings = sorted(f.rfilename for f in (info.siblings or []))
+
+    # 1. Pull & merge global speaker_registry.npz
+    reg_pulled = pull_registry_from_hf(args.repo, root)
+    print(f"[sync] speaker_registry.npz merged={reg_pulled}", flush=True)
+
+    # 2. Pull lightweight metadata + CSVs + listening.csv for all remote batches (NO multi-GB FLACs!)
+    remote_batches = sorted({
+        p.split("/")[1] for p in siblings
+        if p.startswith("data/") and len(p.split("/")) >= 3 and p.endswith(("/summary.json", "/metadata.jsonl"))
+    })
+    synced_dir = root / "_synced_hf"
+    synced_dir.mkdir(parents=True, exist_ok=True)
+    want_suffixes = ("/summary.json", "/speakers.json", "/config.json", "/clips.csv", "/speakers.csv", "/recordings.csv", "/listening/listening.csv")
+
+    all_clip_rows: list[dict[str, str]] = []
+    all_spk_rows: list[dict[str, Any]] = []
+    all_batch_rows: list[dict[str, Any]] = []
+
+    for bname in remote_batches:
+        local_bdir = root / bname
+        target_bdir = local_bdir if (local_bdir / "summary.json").is_file() else (synced_dir / bname)
+        target_bdir.mkdir(parents=True, exist_ok=True)
+        prefix = f"data/{bname}/"
+        for fn in siblings:
+            if fn.startswith(prefix) and any(fn.endswith(sfx) for sfx in want_suffixes):
+                rel_sub = fn[len(prefix):]
+                dst = target_bdir / rel_sub
+                if not dst.is_file() or target_bdir == synced_dir / bname:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dl = Path(api.hf_hub_download(repo_id=args.repo, filename=fn, repo_type="dataset"))
+                    dst.write_bytes(dl.read_bytes())
+        # Ensure synced remote batch appears in catalog.json & dashboard.html
+        if (target_bdir / "summary.json").is_file():
+            update_catalog(target_bdir, catalog_dir=root, uploaded_repo=args.repo, batch_name=bname)
+        cpath = target_bdir / "clips.csv"
+        if cpath.is_file():
+            with cpath.open(encoding="utf-8-sig", newline="") as f:
+                for row in csv.DictReader(f):
+                    all_clip_rows.append({"batch": bname, **row})
+
+    # Rebuild catalog cleanly across local + synced HF batches and export global CSVs
+    cat_path = root / "catalog.json"
+    cat = json.loads(cat_path.read_text(encoding="utf-8")) if cat_path.is_file() else {}
+    for sp in cat.get("speakers") or []:
+        bk = sp.get("buckets") or {}
+        all_spk_rows.append({
+            "speaker_id": sp["speaker_id"], "gender": sp["gender"], "median_f0_hz": sp.get("median_f0_hz", ""),
+            "sessions_count": sp["sessions_count"], "review_min": sp["review_min"], "share": sp["share"],
+            "review_clips": sp["review_clips"], "short": bk.get("short", 0), "core": bk.get("core", 0),
+            "long": bk.get("long", 0), "consecutive_pairs": sp["consecutive_pairs"],
+            "mean_hnr": sp["mean_hnr"], "mean_snr_db": sp["mean_snr_db"],
+            "batches": ";".join(sp.get("batches") or []), "recordings": ";".join(sp.get("recordings") or []),
+        })
+    for bname, b in sorted((cat.get("batches") or {}).items()):
+        bs = b.get("summary") or {}
+        all_batch_rows.append({
+            "batch": bname, "recordings": len(b.get("recordings") or []),
+            "review_clips": bs.get("review_clips", 0), "total_clips": bs.get("clips", 0),
+            "review_hours": bs.get("review_hours", 0.0), "hold_hours": bs.get("hold_hours", 0.0),
+            "speakers_count": bs.get("speakers_count", 0), "consecutive_pairs": bs.get("consecutive_pairs", 0),
+            "uploaded_repo": b.get("uploaded_repo", ""), "updated_at": b.get("updated_at", ""),
+        })
+
+    if all_spk_rows:
+        with (root / "all_speakers.csv").open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(all_spk_rows[0].keys()))
+            w.writeheader()
+            w.writerows(all_spk_rows)
+    if all_batch_rows:
+        with (root / "all_batches.csv").open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(all_batch_rows[0].keys()))
+            w.writeheader()
+            w.writerows(all_batch_rows)
+    if all_clip_rows:
+        with (root / "all_clips.csv").open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(all_clip_rows[0].keys()))
+            w.writeheader()
+            w.writerows(all_clip_rows)
+
+    print(
+        f"[sync] synced {len(remote_batches)} remote batch(es) from {args.repo} -> "
+        f"{root / 'all_batches.csv'}, {root / 'all_speakers.csv'}, {root / 'dashboard.html'}",
+        flush=True,
+    )
 
 
 def cmd_upload(args: argparse.Namespace) -> None:
@@ -1459,9 +1668,23 @@ def cmd_upload(args: argparse.Namespace) -> None:
                 "audio_path": rel.as_posix(),
             })
         write_jsonl(stage / "data" / batch / "metadata.jsonl", meta)
-        for f in ("summary.json", "speakers.json", "config.json"):
+        for f in ("summary.json", "speakers.json", "config.json", "clips.csv", "speakers.csv", "recordings.csv"):
             if (out / f).is_file():
-                (stage / "data" / batch / f).write_text((out / f).read_text())
+                (stage / "data" / batch / f).write_text((out / f).read_text(encoding="utf-8"), encoding="utf-8")
+        # Include blind listening pack so Kaggle batches can be ear-audited locally
+        ldir = out / "listening"
+        if ldir.is_dir():
+            dst_l = stage / "data" / batch / "listening"
+            dst_l.mkdir(parents=True, exist_ok=True)
+            for lf in sorted(ldir.iterdir()):
+                if lf.is_file():
+                    (dst_l / lf.name).hardlink_to(lf.resolve())
+        # Sync updated cross-batch speaker registry into private HF registry/
+        cat_dir = Path(args.catalog_dir) if args.catalog_dir else out.parent
+        reg_file = cat_dir / "speaker_registry.npz"
+        if reg_file.is_file():
+            (stage / "registry").mkdir(parents=True, exist_ok=True)
+            (stage / "registry" / "speaker_registry.npz").write_bytes(reg_file.read_bytes())
         api = HfApi()
         api.create_repo(args.repo, repo_type="dataset", private=True, exist_ok=True)
         info = api.repo_info(args.repo, repo_type="dataset")
@@ -1472,7 +1695,6 @@ def cmd_upload(args: argparse.Namespace) -> None:
         api.upload_folder(folder_path=str(stage), repo_id=args.repo, repo_type="dataset",
                           commit_message=f"{batch}: {len(keep)} clips ({','.join(args.status)})")
         from data.podcast_catalog import update_catalog
-        cat_dir = Path(args.catalog_dir) if args.catalog_dir else out.parent
         update_catalog(out, catalog_dir=cat_dir, uploaded_repo=args.repo, batch_name=batch)
         print(f"uploaded {len(keep)} clips → https://huggingface.co/datasets/{args.repo} (private)")
     finally:
@@ -1512,6 +1734,9 @@ def main() -> None:
     p.add_argument("--catalog-dir", default="", help="universal catalog dir (default: parent of --out)")
     p = sub.add_parser("catalog", help="rebuild universal catalog.json + dashboard.html from all packed batches")
     p.add_argument("--root", required=True, help="folder containing batch subdirectories")
+    p = sub.add_parser("sync", help="sync speaker_registry.npz, CSVs, and unified dashboard across PC & Kaggle via private HF")
+    p.add_argument("--repo", required=True, help="private HF dataset repo (e.g. xmanii/pashmak-podcast-studio)")
+    p.add_argument("--root", required=True, help="universal podcast_ingest root (e.g. outputs/podcast_ingest)")
     args = ap.parse_args()
     if args.cmd == "catalog":
         from data.podcast_catalog import update_catalog
@@ -1527,7 +1752,7 @@ def main() -> None:
             update_catalog(summ.parent, catalog_dir=root, uploaded_repo=prev_repos.get(bname, ""))
         print(f"rebuilt {root / 'catalog.json'} & {root / 'dashboard.html'}")
         return
-    {"init": cmd_init, "run": cmd_run, "pack": cmd_pack, "upload": cmd_upload}[args.cmd](args)
+    {"init": cmd_init, "run": cmd_run, "pack": cmd_pack, "upload": cmd_upload, "sync": cmd_sync}[args.cmd](args)
 
 
 if __name__ == "__main__":

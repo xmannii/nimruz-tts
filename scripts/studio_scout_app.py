@@ -911,6 +911,71 @@ def api_download_batch(req: BatchDownloadReq) -> dict[str, Any]:
     }
 
 
+KAGGLE_QUEUE_PATH = SCAN_DIR / "kaggle_queue.json"
+
+
+def _load_kaggle_queue() -> list[dict[str, Any]]:
+    if KAGGLE_QUEUE_PATH.is_file():
+        try:
+            data = json.loads(KAGGLE_QUEUE_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+        except Exception:
+            pass
+    return []
+
+
+def _save_kaggle_queue(items: list[dict[str, Any]]) -> None:
+    SCAN_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = KAGGLE_QUEUE_PATH.with_suffix(".json.partial")
+    tmp.write_text(json.dumps(items, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(KAGGLE_QUEUE_PATH)
+
+
+@app.get("/api/kaggle-queue")
+def api_kaggle_queue() -> dict[str, Any]:
+    q = _load_kaggle_queue()
+    return {
+        "items": q,
+        "count": len(q),
+        "total_minutes": round(sum(float(x.get("minutes") or 0.0) for x in q), 1),
+        "path": str(KAGGLE_QUEUE_PATH),
+    }
+
+
+@app.post("/api/kaggle-queue/add")
+def api_kaggle_queue_add(req: BatchDownloadReq) -> dict[str, Any]:
+    q = _load_kaggle_queue()
+    seen = {str(x.get("url") or "") for x in q}
+    state = _load_state()
+    probes = state.get("probes", {})
+    added = 0
+    for item in req.items:
+        u = _validate_http_url(item.url)
+        if u in seen:
+            continue
+        p = probes.get(u) or {}
+        q.append({
+            "url": u,
+            "show": item.show,
+            "episode": item.episode,
+            "gender": item.gender or p.get("gender") or "",
+            "license_tier": item.license_tier or "pending_review",
+            "license_note": item.license_note or u,
+            "minutes": float(p.get("minutes") or 0.0),
+        })
+        seen.add(u)
+        added += 1
+    _save_kaggle_queue(q)
+    return {"added": added, "count": len(q), "total_minutes": round(sum(float(x.get("minutes") or 0.0) for x in q), 1)}
+
+
+@app.post("/api/kaggle-queue/clear")
+def api_kaggle_queue_clear() -> dict[str, Any]:
+    _save_kaggle_queue([])
+    return {"count": 0}
+
+
 HTML_PAGE = r"""<!doctype html>
 <html lang="en">
 <head>
@@ -930,6 +995,7 @@ HTML_PAGE = r"""<!doctype html>
   button:hover { border-color:var(--ac); color:#fff; }
   button.primary { background:#1f6feb; border-color:#388bfd; color:#fff; }
   button.green { background:#238636; border-color:#2ea043; color:#fff; }
+  button.purple { background:#6e40c9; border-color:#8957e5; color:#fff; }
   button:disabled { opacity:.5; cursor:wait; }
   .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px; margin-bottom:14px; }
   .kpi { background:var(--card); border:1px solid var(--bd); border-radius:10px; padding:12px 14px; }
@@ -983,6 +1049,7 @@ HTML_PAGE = r"""<!doctype html>
       <div class="sub">Auto-scan studio quality, suggest a small diverse set, then save only those files into <code>podcast-data/scout/</code></div>
     </div>
     <div class="actions">
+      <button class="purple" id="kqBtn" onclick="openKaggleModal()">Kaggle Queue (0)</button>
       <button class="primary" onclick="runScan('archive', this)">Scan Archive.org (CC-BY/CC0/PD)</button>
       <button onclick="runScan('rss', this)">Re-Scan 77 Persian RSS Feeds</button>
       <button onclick="loadItems()">Refresh</button>
@@ -1020,6 +1087,23 @@ HTML_PAGE = r"""<!doctype html>
 
 <div id="toast"></div>
 
+<div class="modal-bg" id="kaggleModal" onclick="if(event.target===this)this.style.display='none'">
+  <div class="modal">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <strong>Kaggle 2x T4 Queue (Notebook 11 Cell 1)</strong>
+      <button onclick="document.getElementById('kaggleModal').style.display='none'">Close</button>
+    </div>
+    <div class="sub" id="kaggleMeta" style="margin-bottom:8px"></div>
+    <textarea id="kaggleCode" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px" dir="ltr"></textarea>
+    <div style="margin-top:10px;display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap">
+      <button onclick="clearKaggleQueue()">Clear Queue</button>
+      <div style="display:flex;gap:8px">
+        <button class="primary" onclick="copyKaggleCode()">Copy KAGGLE_URLS for Cell 1</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="modal-bg" id="emailModal" onclick="if(event.target===this)this.style.display='none'">
   <div class="modal">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
@@ -1053,6 +1137,16 @@ async function loadItems() {
   renderKpis();
   renderTabs();
   render();
+  refreshKaggleBadge();
+}
+
+async function refreshKaggleBadge() {
+  try {
+    const r = await fetch('/api/kaggle-queue');
+    const q = await r.json();
+    const b = document.getElementById('kqBtn');
+    if (b) b.textContent = `Kaggle Queue (${q.count||0}${q.total_minutes ? ' · '+q.total_minutes+'m' : ''})`;
+  } catch (e) {}
 }
 
 function renderKpis() {
@@ -1200,6 +1294,8 @@ function renderEpisodes(parent, data, cacheKey) {
       <button onclick='toggleEpisodeChecks(${JSON.stringify(cacheKey)}, false)'>Clear</button>
       <button class="green" onclick='downloadSuggested(${JSON.stringify(cacheKey)}, ${JSON.stringify(parent.key)}, this)'>Save suggested to scout/</button>
       <button class="green" onclick='downloadSelected(${JSON.stringify(cacheKey)}, ${JSON.stringify(parent.key)}, this)'>Save selected to scout/</button>
+      <button class="purple" onclick='queueSuggestedForKaggle(${JSON.stringify(cacheKey)}, ${JSON.stringify(parent.key)}, this)'>Queue suggested for Kaggle</button>
+      <button class="purple" onclick='queueSelectedForKaggle(${JSON.stringify(cacheKey)}, ${JSON.stringify(parent.key)}, this)'>Queue selected for Kaggle</button>
     </div>
     ${data.episodes.map((ep, i) => {
       const mins = ep.minutes || (ep.probe && ep.probe.minutes) || 0;
@@ -1466,6 +1562,49 @@ function selectSuggested(cacheKey) {
 async function downloadSuggested(cacheKey, parentKey, btn) {
   selectSuggested(cacheKey);
   await downloadBatch(selectedEpisodePayloads(cacheKey, parentKey), btn);
+}
+
+async function queueForKaggle(payloads, btn) {
+  if (!payloads.length) { toast('No files selected.'); return; }
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch('/api/kaggle-queue/add', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({items: payloads}) });
+    if (!r.ok) throw new Error(await r.text());
+    const d = await r.json();
+    toast(`Queued +${d.added} file(s) for Kaggle 2x T4 (total ${d.count} / ${d.total_minutes} min)`);
+    refreshKaggleBadge();
+  } catch (e) { toast('Queue error: ' + e.message); }
+  finally { if (btn) btn.disabled = false; }
+}
+
+async function queueSelectedForKaggle(cacheKey, parentKey, btn) {
+  await queueForKaggle(selectedEpisodePayloads(cacheKey, parentKey), btn);
+}
+
+async function queueSuggestedForKaggle(cacheKey, parentKey, btn) {
+  selectSuggested(cacheKey);
+  await queueForKaggle(selectedEpisodePayloads(cacheKey, parentKey), btn);
+}
+
+async function openKaggleModal() {
+  const r = await fetch('/api/kaggle-queue');
+  const q = await r.json();
+  document.getElementById('kaggleMeta').textContent = `${q.count} files queued (${q.total_minutes} min) · Saved at ${q.path} — paste into Cell 1 of kaggle/11_podcast_studio_ingest.ipynb`;
+  document.getElementById('kaggleCode').value = 'KAGGLE_URLS = ' + JSON.stringify(q.items || [], null, 2);
+  document.getElementById('kaggleModal').style.display = 'flex';
+}
+
+function copyKaggleCode() {
+  navigator.clipboard.writeText(document.getElementById('kaggleCode').value);
+  toast('Copied KAGGLE_URLS! Paste into Cell 1 of kaggle/11_podcast_studio_ingest.ipynb');
+}
+
+async function clearKaggleQueue() {
+  await fetch('/api/kaggle-queue/clear', { method:'POST' });
+  document.getElementById('kaggleCode').value = 'KAGGLE_URLS = []';
+  document.getElementById('kaggleMeta').textContent = 'Queue cleared (0 files).';
+  refreshKaggleBadge();
+  toast('Cleared Kaggle queue');
 }
 
 function openEmail(show, email) {

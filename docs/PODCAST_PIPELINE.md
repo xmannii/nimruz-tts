@@ -106,7 +106,25 @@ HF_HUB_OFFLINE=1 .venv/bin/python -m data.podcast_ingest pack \
 
 # Optional: rebuild universal catalog.json + dashboard.html from all batch dirs
 .venv/bin/python -m data.podcast_ingest catalog --root outputs/podcast_ingest
+
+# 5. Sync PC + Kaggle batches (pulls shared speaker_registry.npz, remote CSVs,
+#    builds all_batches.csv / all_speakers.csv / all_clips.csv + unified dashboard.html
+#    WITHOUT downloading multi-GB FLACs!)
+.venv/bin/python -m data.podcast_ingest sync \
+  --repo xmanii/pashmak-podcast-studio \
+  --root outputs/podcast_ingest
 ```
+
+---
+
+## Parallel Kaggle `2× T4` Cloud Factory (`kaggle/11_podcast_studio_ingest.ipynb`)
+
+Run **Kaggle `2× T4`** (~20–30 hours of raw podcasts per hour, `$0`) right alongside your RTX 3050 PC without speaker ID collisions:
+1. In **Studio Scout** (`python scripts/studio_scout_app.py` → `http://127.0.0.1:8787`), select episodes and click **`Queue selected for Kaggle`** (or **`Queue suggested for Kaggle`**).
+2. Click **`Kaggle Queue (N)` → `Copy KAGGLE_URLS for Cell 1`**.
+3. Open [kaggle/11_podcast_studio_ingest.ipynb](../kaggle/11_podcast_studio_ingest.ipynb) on Kaggle (`GPU T4 x2`, Internet ON, Secret `HF_TOKEN`), paste `KAGGLE_URLS` into Cell 1, set a unique `BATCH_NAME` (e.g. `kaggle_batch01`), and click **Run All**.
+4. Kaggle downloads directly on its gigabit link, balances files across both T4s in parallel (`--asr-batch 16 --ast-batch 64 --sv-batch 32`), pulls `registry/speaker_registry.npz` from private HF before `pack`, uploads FLACs + `clips.csv`/`speakers.csv`/`recordings.csv` + `listening/` + updated registry to private `xmanii/pashmak-podcast-studio`, and saves `/kaggle/working/<BATCH_NAME>_sync_pack.zip`.
+5. Back on your RTX 3050 PC, run `python -m data.podcast_ingest sync --repo xmanii/pashmak-podcast-studio --root outputs/podcast_ingest` (3 seconds!) to merge Kaggle's registry + CSVs into your local `all_batches.csv`, `all_speakers.csv`, `all_clips.csv`, and `dashboard.html`.
 
 ---
 

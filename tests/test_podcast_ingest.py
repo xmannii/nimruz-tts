@@ -322,3 +322,56 @@ def test_qa_gates_periodicity_and_hnr_without_penalizing_clean_male():
     assert "hnr" in reasons
 
 
+def test_export_batch_csvs_and_registry_merge_and_gpu_balance(tmp_path):
+    import csv
+    from data.podcast_ingest import _export_batch_csvs, _load_speaker_registry, _merge_registries, _save_speaker_registry
+    from scripts.kaggle_podcast_runner import balance_shards
+
+    # 1. Flat CSV exports
+    manifest = [{
+        "id": "pod:ep1:00001", "status": "review", "reason": "", "speaker_id": "pod:spk_m01",
+        "gender": "M", "show": "show_a", "episode": "ep1", "recording_id": "pod:ep1",
+        "clip_index": 1, "start_sec": 0.0, "end_sec": 5.0, "duration_sec": 5.0,
+        "length_bucket": "core", "is_consecutive": False, "prev_id": None,
+        "hnr": 0.70, "periodicity": 0.90, "snr_proxy_db": 30.0, "bandwidth_khz": 15.0,
+        "music_max": 0.01, "fx_max": 0.02, "spk_sim": 0.92, "purity": 0.91,
+        "asr_logprob": -0.1, "cps": 12.0, "lead_breath_ms": 0.0, "style": "conversational",
+        "license_tier": "tier_a_owned_clean", "license_note": "cc-by",
+        "audio_path": "recordings/pod_ep1/audio/00001.flac", "text": "سلام",
+    }]
+    speakers = [{
+        "speaker_id": "pod:spk_m01", "gender": "M", "gender_source": "auto_f0",
+        "median_f0_hz": 115.0, "sessions_count": 1, "review_min": 0.08, "share": 1.0,
+        "review_clips": 1, "buckets": {"short": 0, "core": 1, "long": 0},
+        "consecutive_pairs": 0, "mean_hnr": 0.70, "mean_snr_db": 30.0, "recordings": ["pod:ep1"],
+    }]
+    _export_batch_csvs(tmp_path, manifest, speakers)
+    for fn in ("clips.csv", "speakers.csv", "recordings.csv"):
+        with (tmp_path / fn).open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        assert len(rows) == 1
+
+    # 2. Cross-machine speaker registry merge (PC + Kaggle)
+    v1 = np.zeros(512, np.float32); v1[0] = 1.0
+    v2 = np.zeros(512, np.float32); v2[1] = 1.0
+    loc_p, rem_p = tmp_path / "loc.npz", tmp_path / "rem.npz"
+    _save_speaker_registry(loc_p, {"pod:spk_m01": {"centroid": v1, "count": 10, "gender": "M", "gender_source": "auto_f0", "members": {"pod:ep1#0"}, "shows": {"show_a"}}})
+    _save_speaker_registry(rem_p, {"pod:spk_f01": {"centroid": v2, "count": 15, "gender": "F", "gender_source": "auto_f0", "members": {"pod:ep2#0"}, "shows": {"show_b"}}})
+    _merge_registries(loc_p, rem_p)
+    merged = _load_speaker_registry(loc_p)
+    assert set(merged.keys()) == {"pod:spk_m01", "pod:spk_f01"}
+
+    # 3. Dual-T4 duration balancer
+    fake_rows = [
+        {"file": "a.mp3", "duration_sec": "3600"},
+        {"file": "b.mp3", "duration_sec": "3000"},
+        {"file": "c.mp3", "duration_sec": "2400"},
+        {"file": "d.mp3", "duration_sec": "1800"},
+    ]
+    shards = balance_shards(fake_rows, 2)
+    assert len(shards) == 2
+    assert set(shards[0]) | set(shards[1]) == {"a.mp3", "b.mp3", "c.mp3", "d.mp3"}
+    assert set(shards[0]) & set(shards[1]) == set()
+
+
+
