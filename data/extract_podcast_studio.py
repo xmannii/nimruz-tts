@@ -232,7 +232,7 @@ def download_resolve_file(
     if dest_path.exists() and dest_path.stat().st_size > 0:
         return True
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    url = f"[https://huggingface.co/datasets/](https://huggingface.co/datasets/){repo_id}/resolve/main/{quote(rel_path.lstrip('/'), safe='/')}"
+    url = f"https://huggingface.co/datasets/{repo_id}/resolve/main/{quote(rel_path.lstrip('/'), safe='/')}"
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     tmp_path = dest_path.with_suffix(dest_path.suffix + ".part")
 
