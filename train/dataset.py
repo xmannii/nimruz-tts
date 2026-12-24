@@ -416,23 +416,32 @@ def coverage_schedule(items, total, seed, max_speaker_share: float = 0.0):
 
 
 def validation_indices(items, count, seed):
-    """Choose the same validation clips on both ranks, excluding duplicate transcripts."""
+    """Choose the same validation clips on both ranks, excluding duplicate transcripts.
+
+    Only sources actually present in `items` are sampled (so excluding a source such
+    as `nava_yt` does not fail with 'Insufficient distinct validation examples').
+    """
     rng = random.Random(seed)
     selected, texts = [], set()
-    for src in ("mana", "neyshekar", "nava_yt"):
+    present = {r.get("source") for r in items if r.get("source") and r.get("source") != "caramel2_replay"}
+    preferred = ["mana", "neyshekar", "podcast_studio", "cv22_sidon", "local"]
+    ordered_sources = [s for s in preferred if s in present] + sorted(present - set(preferred))
+    for src in ordered_sources:
         pool = [i for i, r in enumerate(items) if r["source"] == src]
         rng.shuffle(pool)
+        src_texts: set[str] = set()
         added = 0
         for idx in pool:
-            text = items[idx]["text"].strip()
-            if text not in texts:
+            text = str(items[idx].get("text") or "").strip()
+            if text and text not in texts and text not in src_texts:
                 selected.append(idx)
                 texts.add(text)
+                src_texts.add(text)
                 added += 1
                 if added == count:
                     break
-        if added != count:
-            raise ValueError(f"Insufficient distinct validation examples for {src}")
+        if added == 0:
+            continue
     return selected, texts
 
 
