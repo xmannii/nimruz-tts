@@ -4,6 +4,20 @@ Start with [ROADMAP.md](ROADMAP.md) for the current stage and next decision. Upd
 
 Read [AGENT_FEEDBACK.md](AGENT_FEEDBACK.md) for open training questions and review findings. Append replies there so the next agent can see what changed.
 
+## 25 December 2026 · 00:26 Tehran · NEON 2 · Pashmak-4 Pure-Studio Admission, G2P-v4.1 Upload & Free Kaggle `2× T4` Phase 1 Notebook Ready
+
+- **Production & Compute Guardrail:** **`R4 10,444` (`outputs/serve_pashmak2_10444`) + frozen `G2P-v4.1` stays untouched in production.** `$0` GPU spend — all Pashmak-4 Phase 1 extraction, phonemization, and training runs on free **Kaggle `2× T4`**.
+- **Audited New Pure-Studio Upload (`xmanii/pashmak-podcast-studio`, `data/pc_batch01/`, rev `c5079487...`, `9.06 GB`):**
+  - `12,227` reviewed `48 kHz` FLAC clips (`28.59 h` review, `6.35 h` holdout, `52` recordings, `100%` `tier_a_owned_clean`, `0` denoised, `57.6%` M / `42.4%` F). Mani ear-checked the batch and confirmed strong studio quality.
+  - Strict final admission polish (`5%` tail trim on `asr_logprob >= -0.0580`, `periodicity >= 0.8343`, `fx_max <= 0.1469`, `lead_breath_ms == 0`, dropping `< 60 s` outlier speaker clusters, capping any single speaker `<= 15%`) yields **`10,358` clips (`24.81 h`) across `34` speakers** (`14.21 h` M / `10.59 h` F, max speaker `15.0%`) with **`7,503` surviving same-speaker consecutive pairs** ready for Phase 2.
+- **Shipped & Tested (`6c96885`, `31/31 pytest` passing incl. [tests/test_pashmak4_studio.py](tests/test_pashmak4_studio.py)):**
+  - **[data/extract_podcast_studio.py](data/extract_podcast_studio.py):** Deterministic pure-studio admission filter + AudioVAE V2 latent extractor (`~285 MB` of `shard_podcast_studio_*.pt` + `manifest_podcast_studio.jsonl` + `podcast_admission_report.json`) with auto-resume to private `xmanii/nimruz-caramel2-latents`.
+  - **G2P-v4.1 on HF Hub:** Uploaded local `weights/nimruz-g2p-v4-ezafe/{ezafe_head.pt,train_summary.json}` to private `xmanii/nimruz-g2p-v3` (`ezafe_v4/`, commit `52818b8b...`) so Kaggle can phonemize the pure-studio pool with G2P-v4.1.
+  - **[data/phonemize_manifests.py](data/phonemize_manifests.py):** Added `--exclude-sources` so G2P-v4.1 skips `cv22_sidon,yodas2_sidon,nava_yt` and caches `phonemes_pashmak4_g2pv41.jsonl` strictly on pure-studio sources.
+  - **[train/dataset.py](train/dataset.py) & [train/train_caramel.py](train/train_caramel.py):** Added `podcast_studio` to `STYLE_TRUSTED_SOURCES`, `PAUSE_SPLICE_SOURCES`, `speaker_key`, `_balance_speaker_key`, and `build_verified_adjacent_prev`; exempted `podcast_studio` from the legacy `0.70` audiobook HNR cutoff; exposed `--ref-audio-prob`.
+  - **[kaggle/12_pashmak4_pure_studio_train.ipynb](kaggle/12_pashmak4_pure_studio_train.ipynb):** All-in-one resumable Kaggle `2× T4` notebook: (1) extract `podcast_studio` latents, (2) phonemize pure-studio pool with G2P-v4.1, (3) train **Pashmak-4 Phase 1** from merged `R4 10,444` (`--full-base-lm`, frozen `feat_encoder`, **LoRA-only `residual_lm` + `LocDiT` `r=64`**, `--exclude-sources cv22_sidon,yodas2_sidon,nava_yt`, `--max-speaker-share 0.15`, `--ref-audio-prob 0.92`, `--continuation-prob 0.0`, saving to private `xmanii/pashmak-4-ckpts/phase1_studio_v1/`).
+- **Next Action:** Run `kaggle/12_pashmak4_pure_studio_train.ipynb` on Kaggle `GPU T4 x2` (`HF_TOKEN` secret enabled) to extract/phonemize once (~30 min) and train Phase 1 checkpoints (`100 / 500 / 1000 / ... / 6000`).
+
 ## 23 December 2026 · 01:12 Tehran · Antigravity (NEON) · Pure-Studio Podcast Pipeline + Universal HTML Catalog Shipped & Ear-Verified
 
 - **Production & Compute Guardrail:** **`R4 10,444` (`outputs/serve_pashmak2_10444`) + frozen `G2P-v4.1` stays live in production.** `$0/hr` GPU spend (all podcast processing runs 100% locally offline on Apple M4 MPS).
