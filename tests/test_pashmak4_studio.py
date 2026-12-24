@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import torch
 
-from data.extract_podcast_studio import admit_podcast_rows
+from data.extract_podcast_studio import admit_podcast_rows, parse_rate_limit_wait
 from train.dataset import (
     PAUSE_SPLICE_SOURCES,
     STYLE_TRUSTED_SOURCES,
@@ -116,3 +116,10 @@ def test_podcast_studio_dataset_pairing_and_adjacent_pairs():
     adj, by_src = build_verified_adjacent_prev(items, max_gap_sec=2.5, max_prev_patches=64)
     assert adj == {1: 0}
     assert by_src == {"podcast_studio": 1}
+
+
+def test_parse_rate_limit_wait():
+    assert parse_rate_limit_wait({"Retry-After": "42"}, 0) == 44.0
+    assert parse_rate_limit_wait({"RateLimit": '"api";r=0;t=125'}, 0) == 127.0
+    assert parse_rate_limit_wait({}, 0) == 15.0
+    assert parse_rate_limit_wait({}, 2) == 60.0

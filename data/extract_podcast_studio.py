@@ -16,11 +16,15 @@ import json
 import os
 import re
 import shutil
+import time
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
+from urllib.parse import quote
 
 import numpy as np
+import requests
 import soundfile as sf
 import torch
 
@@ -202,6 +206,71 @@ def discover_batches(podcast_repo: str, token: Optional[str]) -> List[str]:
     return sorted(batches)
 
 
+def parse_rate_limit_wait(headers: Dict[str, str], attempt: int) -> float:
+    """Extract wait seconds from HF `RateLimit` or `Retry-After` headers with safe fallback."""
+    lower = {k.lower(): str(v) for k, v in headers.items()}
+    retry_after = lower.get("retry-after", "").strip()
+    if retry_after.isdigit():
+        return max(1.0, min(float(int(retry_after)) + 2.0, 320.0))
+    rl = lower.get("ratelimit", "")
+    m = re.search(r"\bt\s*=\s*(\d+)", rl)
+    if m:
+        return max(1.0, min(float(int(m.group(1))) + 2.0, 320.0))
+    return float(min(15 * (2 ** min(attempt, 4)), 305))
+
+
+def download_resolve_file(
+    session: requests.Session,
+    repo_id: str,
+    rel_path: str,
+    dest_path: Path,
+    *,
+    token: Optional[str],
+    max_retries: int = 8,
+) -> bool:
+    """Download one dataset file via `/resolve/main/` (1 resolver req, 0 Xet API calls, 429-safe)."""
+    if dest_path.exists() and dest_path.stat().st_size > 0:
+        return True
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    url = f"[https://huggingface.co/datasets/](https://huggingface.co/datasets/){repo_id}/resolve/main/{quote(rel_path.lstrip('/'), safe='/')}"
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    tmp_path = dest_path.with_suffix(dest_path.suffix + ".part")
+
+    for attempt in range(max_retries):
+        try:
+            with session.get(url, headers=headers, stream=True, timeout=60, allow_redirects=True) as resp:
+                if resp.status_code == 404:
+                    return False
+                if resp.status_code == 429 or resp.status_code >= 500:
+                    wait = parse_rate_limit_wait(dict(resp.headers), attempt)
+                    print(
+                        f"[podcast_studio] HTTP {resp.status_code} on {rel_path}; sleeping {wait:.0f}s "
+                        f"(attempt {attempt + 1}/{max_retries})",
+                        flush=True,
+                    )
+                    time.sleep(wait)
+                    continue
+                resp.raise_for_status()
+                with tmp_path.open("wb") as f:
+                    for chunk in resp.iter_content(chunk_size=131072):
+                        if chunk:
+                            f.write(chunk)
+            tmp_path.replace(dest_path)
+            return True
+        except requests.RequestException as e:
+            wait = min(10.0 * (attempt + 1), 60.0)
+            print(
+                f"[podcast_studio] Network error on {rel_path}: {e}; retrying in {wait:.0f}s "
+                f"(attempt {attempt + 1}/{max_retries})",
+                flush=True,
+            )
+            time.sleep(wait)
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+    raise RuntimeError(f"Failed to download {rel_path} after {max_retries} attempts")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Admit pure-studio podcast batches and extract AudioVAE V2 latents")
     parser.add_argument("--podcast-repo", type=str, default="xmanii/pashmak-podcast-studio")
@@ -209,7 +278,8 @@ def main() -> None:
     parser.add_argument("--audiovae", type=Path, required=True, help="Path to VoxCPM2 audiovae.pth")
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--download-dir", type=Path, default=Path("/tmp/p4_podcast_raw"))
-    parser.add_argument("--cleanup-audio", action="store_true", help="Delete downloaded FLACs after encoding each batch")
+    parser.add_argument("--cleanup-audio", action="store_true", help="Delete downloaded FLACs after encoding each shard")
+    parser.add_argument("--download-workers", type=int, default=8, help="Concurrent HTTP /resolve/ download workers")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--shard-size", type=int, default=512)
     parser.add_argument("--tail-trim-pct", type=float, default=5.0)
@@ -220,7 +290,7 @@ def main() -> None:
     parser.add_argument("--push-to-hub", type=str, default="", help="Private HF latent dataset repo (e.g. xmanii/nimruz-caramel2-latents)")
     args = parser.parse_args()
 
-    from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download, snapshot_download
+    from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download
 
     token = os.environ.get("HF_TOKEN") or None
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -308,18 +378,8 @@ def main() -> None:
         print("[podcast_studio] Already complete — nothing to encode.", flush=True)
         return
 
-    # Download FLACs per batch (fast bulk download, avoids per-file API throttling)
-    todo_batches = sorted({r["batch"] for r in todo})
-    for b in todo_batches:
-        print(f"[podcast_studio] Downloading audio for batch {b}...", flush=True)
-        snapshot_download(
-            repo_id=args.podcast_repo,
-            repo_type="dataset",
-            allow_patterns=[f"data/{b}/**/*.flac"],
-            local_dir=str(args.download_dir),
-            token=token,
-        )
-
+    # Stream-download only admitted FLACs in shard-sized chunks via /resolve/main/
+    # (uses HF's 5,000 req/5min resolver bucket with 0 Xet API calls and 429-safe backoff).
     vae = AudioVAEV2Encoder.from_checkpoint(args.audiovae, device=args.device)
     buffer: List[dict] = []
 
@@ -352,85 +412,135 @@ def main() -> None:
                 mf.write(json.dumps(meta, ensure_ascii=False) + "\n")
         print(f"[podcast_studio] Wrote {shard_name} ({len(buffer)} clips, {shard_path.stat().st_size / 1e6:.1f} MB)", flush=True)
         if args.push_to_hub and api is not None:
-            res = api.create_commit(
-                repo_id=args.push_to_hub,
-                repo_type="dataset",
-                parent_commit=revision,
-                commit_message=f"Append {shard_name} (Pashmak-4 pure-studio podcast)",
-                operations=[
-                    CommitOperationAdd(path_in_repo=shard_path.name, path_or_fileobj=str(shard_path)),
-                    CommitOperationAdd(path_in_repo=manifest_path.name, path_or_fileobj=str(manifest_path)),
-                    CommitOperationAdd(path_in_repo=report_path.name, path_or_fileobj=str(report_path)),
-                ],
-            )
-            revision = res.oid
-            print(f"[podcast_studio] Committed {shard_name} at {revision}", flush=True)
+            for attempt in range(6):
+                try:
+                    res = api.create_commit(
+                        repo_id=args.push_to_hub,
+                        repo_type="dataset",
+                        parent_commit=revision,
+                        commit_message=f"Append {shard_name} (Pashmak-4 pure-studio podcast)",
+                        operations=[
+                            CommitOperationAdd(path_in_repo=shard_path.name, path_or_fileobj=str(shard_path)),
+                            CommitOperationAdd(path_in_repo=manifest_path.name, path_or_fileobj=str(manifest_path)),
+                            CommitOperationAdd(path_in_repo=report_path.name, path_or_fileobj=str(report_path)),
+                        ],
+                    )
+                    revision = res.oid
+                    print(f"[podcast_studio] Committed {shard_name} at {revision}", flush=True)
+                    break
+                except Exception as e:
+                    if "429" in str(e) and attempt < 5:
+                        wait = 60 * (attempt + 1)
+                        print(f"[podcast_studio] Hub commit 429; sleeping {wait}s...", flush=True)
+                        time.sleep(wait)
+                    else:
+                        raise
         buffer = []
         shard_num += 1
 
+    from requests.adapters import HTTPAdapter
+
+    dl_workers = max(1, int(args.download_workers))
+    session = requests.Session()
+    adapter = HTTPAdapter(pool_connections=dl_workers * 2, pool_maxsize=dl_workers * 2)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+
     encoded = 0
     skipped_missing = 0
-    for r in todo:
-        rel = str(r.get("audio_path") or f"data/{r['batch']}/{r['file_name']}")
-        audio_file = args.download_dir / rel
-        if not audio_file.exists():
-            skipped_missing += 1
-            continue
-        wav, sr = sf.read(str(audio_file), dtype="float32")
-        wav_16k = resample_16k(wav, sr)
-        dur = len(wav_16k) / 16000.0
-        if dur < 1.2 or dur > 19.0:
-            continue
-        peak = float(np.max(np.abs(wav_16k)))
-        if peak < 0.01:
-            continue
-        if peak > 0.99:
-            wav_16k = wav_16k * (0.95 / peak)
+    chunk_size = max(1, int(args.shard_size))
+    total_chunks = (len(todo) + chunk_size - 1) // chunk_size
 
-        text_clean = normalize_for_tts(str(r["text"]), lang="fa")
-        if len(text_clean) < 4:
-            continue
-        cps = len(text_clean.replace(" ", "")) / max(dur, 0.5)
-        metrics = acoustic_metrics(wav_16k, 16000)
-        patches = vae.encode_patches(wav_16k).cpu().to(torch.float16).contiguous()
+    try:
+        for chunk_idx in range(total_chunks):
+            chunk = todo[chunk_idx * chunk_size : (chunk_idx + 1) * chunk_size]
+            pairs = [
+                (
+                    str(r.get("audio_path") or f"data/{r['batch']}/{r['file_name']}"),
+                    args.download_dir / str(r.get("audio_path") or f"data/{r['batch']}/{r['file_name']}"),
+                )
+                for r in chunk
+            ]
+            t0 = time.time()
+            with ThreadPoolExecutor(max_workers=dl_workers) as ex:
+                futs = [
+                    ex.submit(
+                        download_resolve_file,
+                        session,
+                        args.podcast_repo,
+                        rel,
+                        dest,
+                        token=token,
+                    )
+                    for rel, dest in pairs
+                ]
+                for f in futs:
+                    f.result()
+            print(
+                f"[podcast_studio] Chunk {chunk_idx + 1}/{total_chunks}: "
+                f"downloaded {len(chunk)} FLACs in {time.time() - t0:.1f}s",
+                flush=True,
+            )
 
-        buffer.append(
-            {
-                "id": str(r["id"]),
-                "source": src_tag,
-                "speaker": str(r["speaker_id"]),
-                "lang": "fa",
-                "style": "normal",
-                "text": text_clean,
-                "text_harakat": "",
-                "dur": round(dur, 3),
-                "hnr": round(metrics["hnr"], 4),
-                "cps": round(cps, 2),
-                "speed": classify_speed(cps),
-                "provenance": {
-                    "recording_id": str(r.get("recording_id") or ""),
-                    "clip_index": int(r.get("clip_index") or 0),
-                    "start_sec": float(r["start_sec"]) if r.get("start_sec") is not None else None,
-                    "end_sec": float(r["end_sec"]) if r.get("end_sec") is not None else None,
-                    "prev_id": str(r.get("prev_id") or ""),
-                    "is_consecutive": bool(r.get("is_consecutive")),
-                    "gender": str(r.get("gender") or ""),
-                    "batch": str(r.get("batch") or ""),
-                    "license_tier": str(r.get("license_tier") or ""),
-                },
-                "latents": patches,
-            }
-        )
-        encoded += 1
-        if len(buffer) >= args.shard_size:
+            for r, (_, audio_file) in zip(chunk, pairs):
+                if not audio_file.exists():
+                    skipped_missing += 1
+                    continue
+                wav, sr = sf.read(str(audio_file), dtype="float32")
+                if args.cleanup_audio:
+                    audio_file.unlink(missing_ok=True)
+                wav_16k = resample_16k(wav, sr)
+                dur = len(wav_16k) / 16000.0
+                if dur < 1.2 or dur > 19.0:
+                    continue
+                peak = float(np.max(np.abs(wav_16k)))
+                if peak < 0.01:
+                    continue
+                if peak > 0.99:
+                    wav_16k = wav_16k * (0.95 / peak)
+
+                text_clean = normalize_for_tts(str(r["text"]), lang="fa")
+                if len(text_clean) < 4:
+                    continue
+                cps = len(text_clean.replace(" ", "")) / max(dur, 0.5)
+                metrics = acoustic_metrics(wav_16k, 16000)
+                patches = vae.encode_patches(wav_16k).cpu().to(torch.float16).contiguous()
+
+                buffer.append(
+                    {
+                        "id": str(r["id"]),
+                        "source": src_tag,
+                        "speaker": str(r["speaker_id"]),
+                        "lang": "fa",
+                        "style": "normal",
+                        "text": text_clean,
+                        "text_harakat": "",
+                        "dur": round(dur, 3),
+                        "hnr": round(metrics["hnr"], 4),
+                        "cps": round(cps, 2),
+                        "speed": classify_speed(cps),
+                        "provenance": {
+                            "recording_id": str(r.get("recording_id") or ""),
+                            "clip_index": int(r.get("clip_index") or 0),
+                            "start_sec": float(r["start_sec"]) if r.get("start_sec") is not None else None,
+                            "end_sec": float(r["end_sec"]) if r.get("end_sec") is not None else None,
+                            "prev_id": str(r.get("prev_id") or ""),
+                            "is_consecutive": bool(r.get("is_consecutive")),
+                            "gender": str(r.get("gender") or ""),
+                            "batch": str(r.get("batch") or ""),
+                            "license_tier": str(r.get("license_tier") or ""),
+                        },
+                        "latents": patches,
+                    }
+                )
+                encoded += 1
+                if len(buffer) >= args.shard_size:
+                    flush_shard()
             flush_shard()
-
-    flush_shard()
-    if args.cleanup_audio:
-        for b in todo_batches:
-            bdir = args.download_dir / "data" / b
-            if bdir.exists():
-                shutil.rmtree(bdir, ignore_errors=True)
+    finally:
+        session.close()
+        if args.cleanup_audio:
+            shutil.rmtree(args.download_dir / "data", ignore_errors=True)
     print(f"[podcast_studio] Done: encoded={encoded}, skipped_missing={skipped_missing}", flush=True)
 
 
