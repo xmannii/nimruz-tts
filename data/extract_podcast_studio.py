@@ -499,7 +499,7 @@ def main() -> None:
                 if peak > 0.99:
                     wav_16k = wav_16k * (0.95 / peak)
 
-                text_clean = normalize_for_tts(str(r["text"]), lang="fa")
+                text_clean = normalize_for_tts(str(r["text"]), expand_numbers=True, keep_harakat=True)
                 if len(text_clean) < 4:
                     continue
                 cps = len(text_clean.replace(" ", "")) / max(dur, 0.5)
