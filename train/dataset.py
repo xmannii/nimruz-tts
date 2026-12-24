@@ -58,8 +58,8 @@ PASHMAK_MIX = {"mana": 40, "neyshekar": 45, "nava_yt": 10, "caramel2_replay": 5}
 # Only studio-clean sources may carry non-normal style tags or <p:...> pause splices.
 # Crowd-sourced / YouTube sources (cv22_sidon, yodas2_sidon, nava_yt) stay "normal" and never pause-splice
 # so noisy clip boundaries and punctuation-based heuristic tags cannot pollute emotions or <p:500> pauses.
-STYLE_TRUSTED_SOURCES = {"caramel2_replay", "local", "mana", "neyshekar"}
-PAUSE_SPLICE_SOURCES = {"caramel2_replay", "local", "mana", "neyshekar"}
+STYLE_TRUSTED_SOURCES = {"caramel2_replay", "local", "mana", "neyshekar", "podcast_studio"}
+PAUSE_SPLICE_SOURCES = {"caramel2_replay", "local", "mana", "neyshekar", "podcast_studio"}
 STUDIO_CLEAN_HNR = 0.75
 
 
@@ -218,6 +218,7 @@ def build_verified_adjacent_prev(
     mana_docs: Dict[int, List[Tuple[int, int]]] = defaultdict(list)
     yodas_recs: Dict[str, List[Tuple[float, float, int, int]]] = defaultdict(list)
     nava_vids: Dict[str, List[Tuple[int, int, int]]] = defaultdict(list)
+    podcast_recs: Dict[str, List[Tuple[int, float, float, str, int]]] = defaultdict(list)
 
     for idx, row in enumerate(items):
         if row.get("_allowlist_target_only"):
@@ -230,6 +231,15 @@ def build_verified_adjacent_prev(
             m = _MANA_ID_RE.match(cid)
             if m:
                 mana_docs[int(m.group(1))].append((int(m.group(2)), idx))
+        elif src == "podcast_studio":
+            raw_rec = _meta_field(row, "recording_id")
+            rec = str(raw_rec).strip() if raw_rec is not None else ""
+            cidx = _meta_field(row, "clip_index")
+            start_sec = _meta_field(row, "start_sec")
+            end_sec = _meta_field(row, "end_sec")
+            spk = str(row.get("speaker") or "").strip()
+            if rec and cidx is not None and start_sec is not None and end_sec is not None:
+                podcast_recs[rec].append((int(cidx), float(start_sec), float(end_sec), spk, idx))
         elif src == "yodas2_sidon":
             raw_rec = _meta_field(row, "recording_id")
             rec = str(raw_rec).strip() if raw_rec is not None else ""
@@ -279,6 +289,15 @@ def build_verified_adjacent_prev(
             if -0.2 <= gap <= max_gap_sec:
                 _try_link(i1, i2)
 
+    for entries in podcast_recs.values():
+        entries.sort(key=lambda x: (x[0], x[1]))
+        for (c1, _st1, en1, spk1, i1), (c2, st2, _en2, spk2, i2) in zip(entries, entries[1:]):
+            if c2 != c1 + 1 or (spk1 and spk2 and spk1 != spk2):
+                continue
+            gap = st2 - en1
+            if -0.2 <= gap <= max_gap_sec:
+                _try_link(i1, i2)
+
     return adj, dict(by_source)
 
 
@@ -292,7 +311,7 @@ def speaker_key(row: dict) -> Optional[Tuple[str, str]]:
     if row.get("_allowlist_target_only"):
         return None
     source = row["source"]
-    if source not in {"mana", "neyshekar", "cv22_sidon", "caramel2_replay", "local"}:
+    if source not in {"mana", "neyshekar", "cv22_sidon", "caramel2_replay", "local", "podcast_studio"}:
         return None
     speaker = str(row.get("speaker") or "").strip()
     label = speaker.removeprefix(f"{source}:").strip().lower()
@@ -308,7 +327,7 @@ def speaker_key(row: dict) -> Optional[Tuple[str, str]]:
 def _balance_speaker_key(row: dict, idx: int) -> str:
     """Group clips by real speaker identity for post-cap balancing (including allowlisted targets)."""
     source = str(row.get("source") or "")
-    if source in {"mana", "neyshekar", "cv22_sidon", "caramel2_replay", "local"}:
+    if source in {"mana", "neyshekar", "cv22_sidon", "caramel2_replay", "local", "podcast_studio"}:
         speaker = str(row.get("speaker") or "").strip()
         label = speaker.removeprefix(f"{source}:").strip().lower()
         valid = label not in {"", "none", "null", "unknown", "unk", "nan", "-1", "local_0"}
@@ -516,6 +535,7 @@ class CaramelLatentDataset(Dataset):
             "cont_with_ref": 0,
             "cont_no_ref": 0,
             "cont_src_mana": 0,
+            "cont_src_podcast_studio": 0,
             "cont_src_yodas2_sidon": 0,
             "cont_src_nava_yt": 0,
             "cont_src_other": 0,
@@ -577,7 +597,12 @@ class CaramelLatentDataset(Dataset):
                     if row.get("lang") == "en" or hashes[row["id"]] != fingerprint(row["text"].strip()):
                         raise ValueError(f"Invalid exclusion for {row['id']}")
                     continue
-                if min_hnr > 0.0 and not is_frozen_val and row.get("source") != "caramel2_replay" and row.get("lang", "fa") != "en":
+                if (
+                    min_hnr > 0.0
+                    and not is_frozen_val
+                    and row.get("source") not in ("caramel2_replay", "podcast_studio")
+                    and row.get("lang", "fa") != "en"
+                ):
                     if float(row.get("hnr", 1.0)) < min_hnr:
                         if allowlist_approved and row.get("id") in allowlist_approved:
                             from data.phonemize_manifests import fingerprint

@@ -27,10 +27,11 @@ import torch
 from nimruz_tts.g2p_negara import DEFAULT_NEGARA_DIR, NegaraG2P, has_persian, normalize_mixed_text, surface_words
 
 
-def collect_persian_rows(data_dir: Path) -> List[tuple[str, str]]:
+def collect_persian_rows(data_dir: Path, exclude_sources: set[str] | None = None) -> List[tuple[str, str]]:
     """Read clip IDs and texts from manifest_*.jsonl (preferred) or shard_*.pt."""
     rows: List[tuple[str, str]] = []
     seen: set[str] = set()
+    excluded = exclude_sources or set()
 
     manifests = sorted(data_dir.glob("manifest_*.jsonl"))
     if manifests:
@@ -44,7 +45,7 @@ def collect_persian_rows(data_dir: Path) -> List[tuple[str, str]]:
                     if cid in seen:
                         continue
                     seen.add(cid)
-                    if r.get("source") == "caramel2_replay" or r.get("lang") == "en":
+                    if r.get("source") in excluded or r.get("source") == "caramel2_replay" or r.get("lang") == "en":
                         continue
                     text = str(r.get("text", "")).strip()
                     if text:
@@ -58,7 +59,7 @@ def collect_persian_rows(data_dir: Path) -> List[tuple[str, str]]:
             if cid in seen:
                 continue
             seen.add(cid)
-            if r.get("source") == "caramel2_replay" or r.get("lang") == "en":
+            if r.get("source") in excluded or r.get("source") == "caramel2_replay" or r.get("lang") == "en":
                 continue
             text = str(r.get("text", "")).strip()
             if text:
@@ -116,6 +117,8 @@ def main() -> None:
                         help="Convert inline Latin/English spans inside Persian sentences into collision-free Negara phonemes")
     parser.add_argument("--tag-latin", action="store_true",
                         help="Wrap inline Latin/English spans at source segment boundaries with <en>...</en> (Arm B compact format)")
+    parser.add_argument("--exclude-sources", type=str, default="",
+                        help="Optional comma-separated source names to skip when phonemizing (e.g. cv22_sidon,yodas2_sidon,nava_yt)")
     args = parser.parse_args()
     if args.phonemize_latin and args.tag_latin:
         parser.error("Cannot enable both --phonemize-latin and --tag-latin")
@@ -130,7 +133,8 @@ def main() -> None:
     frontend_id = frontend_fingerprint(args.negara_dir, args.ezafe_head, args.num_beams,
                                        args.phonemize_latin, args.tag_latin)
     print(f"Frontend SHA-256: {frontend_id}", flush=True)
-    rows = collect_persian_rows(args.data_dir)
+    exclude_sources = {s.strip() for s in args.exclude_sources.split(",") if s.strip()}
+    rows = collect_persian_rows(args.data_dir, exclude_sources=exclude_sources)
     if not rows:
         raise RuntimeError(f"No Persian clips found in {args.data_dir}")
 

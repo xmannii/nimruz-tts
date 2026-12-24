@@ -191,6 +191,7 @@ def main() -> None:
     parser.add_argument("--phoneme-drop-prob", type=float, default=0.0, help="Word-level Persian phoneme dropout probability in hybrid mode")
     parser.add_argument("--style-cfg-drop-rate", type=float, default=0.2, help="Per-sample style vector CFG dropout rate")
     parser.add_argument("--max-total-len", type=int, default=512, help="Maximum unified token+patch sequence length")
+    parser.add_argument("--ref-audio-prob", type=float, default=0.75, help="Probability of attaching a same-speaker reference prefix")
     parser.add_argument("--new-layers-lr", type=float, default=None, help="Optional differential LR for newly expanded Pashmak-3 layers and StyleEncoder")
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--grad-accum", type=int, default=16)
@@ -475,6 +476,7 @@ def main() -> None:
     dataset = CaramelLatentDataset(
         data_dir=args.data_dir,
         tokenizer_path=args.weights_dir / "tokenizer.json",
+        ref_audio_prob=args.ref_audio_prob,
         max_total_len=args.max_total_len,
         seed=args.seed + rank,
         schedule_size=schedule_steps * effective_batch,
@@ -605,6 +607,7 @@ def main() -> None:
             "cont_with_ref",
             "cont_no_ref",
             "cont_src_mana",
+            "cont_src_podcast_studio",
             "cont_src_yodas2_sidon",
             "cont_src_nava_yt",
             "cont_src_other",
@@ -622,7 +625,7 @@ def main() -> None:
             all_rank_stats = {}
         cont_draws_by_source = {
             src: int(all_rank_stats.get(f"cont_src_{src}", 0))
-            for src in ("mana", "yodas2_sidon", "nava_yt", "other")
+            for src in ("mana", "podcast_studio", "yodas2_sidon", "nava_yt", "other")
             if int(all_rank_stats.get(f"cont_src_{src}", 0)) > 0
         }
         if not is_main:
