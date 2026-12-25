@@ -218,9 +218,9 @@ def _find_speech_onset_frame(
     peak: float,
     frame_ms: float = 5.0,
     threshold_db: float = -38.0,
-    valley_db: float = -34.0,
+    valley_db: float = -30.0,
     max_click_ms: float = 95.0,
-    min_valley_ms: float = 20.0,
+    min_valley_ms: float = 25.0,
     min_sustained_ms: float = 70.0,
     max_scan_ms: float = 750.0,
 ) -> int:
@@ -281,8 +281,8 @@ def _find_speech_onset_frame(
             _sustained_len(isl_s) >= min_sustained_frames
             for isl_s, _ in islands[speech_idx + 1 :]
         )
-        # Mouth clicks / lip-smacks are short (<=95ms) and quieter than peak speech (or <=65ms)
-        is_click_level = (burst_peak < peak * 0.35) or (burst_len * frame_ms <= 65.0)
+        # Mouth clicks / lip-smacks are short (<=95ms) and quieter than peak speech (or <=75ms)
+        is_click_level = (burst_peak < peak * 0.45) or (burst_len * frame_ms <= 75.0)
         if (
             burst_len <= max_click_frames
             and valley_len >= min_valley_frames

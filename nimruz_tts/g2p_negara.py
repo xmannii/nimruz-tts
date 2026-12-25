@@ -113,7 +113,7 @@ _NUM_WORD_TO_NEGARA: Dict[str, str] = {
     "هفده": "hefdah", "هجده": "hejdah", "نوزده": "nuzdah",
     "بیست": "bist", "سی": "si", "چهل": "Cehel", "پنجاه": "panjAh",
     "شصت": "Sast", "هفتاد": "haftAd", "هشتاد": "haStAd", "نود": "navad",
-    "صد": "sad", "دویست": "devist", "سیصد": "sisad", "چهارصد": "CahArsad",
+    "صد": "sad", "دویست": "divist", "سیصد": "sisad", "چهارصد": "CahArsad",
     "پانصد": "pAnsad", "ششصد": "SeSsad", "هفتصد": "haftsad",
     "هشتصد": "haStsad", "نهصد": "nohsad",
     "هزار": "hezAr", "میلیون": "milyun", "میلیارد": "milyArd", "تریلیون": "terilyun",
@@ -883,8 +883,124 @@ class NegaraG2P:
                         rebuilt.append((kind, val))
                 else:
                     rebuilt.append((kind, val))
+            if (
+                row_has_fa
+                and getattr(self, "parsbert_tagger", None) is not None
+                and any(k in {"latin", "latin_fa"} for k, _ in segs)
+            ):
+                rebuilt = self._apply_codeswitch_ezafe(segs, rebuilt, phonemize_latin=phonemize_latin)
             results.append(join_segments(rebuilt))
         return results
+
+    def _apply_codeswitch_ezafe(
+        self,
+        raw_segs: Sequence[Tuple[str, str]],
+        rebuilt: List[Tuple[str, str]],
+        phonemize_latin: bool = True,
+    ) -> List[Tuple[str, str]]:
+        """Run ParsBERT across Persian<->Latin boundaries using a Persian noun placeholder.
+
+        Without this pass, splitting a clause at Latin tokens blinds ParsBERT to the word
+        following a Persian span (e.g. `کل تیم Backend` -> `tim` instead of `time`) and
+        prevents Latin->Persian construct Ezafe (`Latency سرور` -> `leytensiye server`).
+        """
+        from nimruz_tts.ezafe_head import HARD_NO_EZAFE_NEXT, NON_EZAFE_HEADS
+        from nimruz_tts.parsbert_ezafe import BUILTIN_YE_WORDS, RE_SUPERLATIVE
+
+        tagger = self.parsbert_tagger
+        if tagger is None:
+            return rebuilt
+
+        # Group segments into punctuation/pause-delimited clauses
+        clauses: List[List[int]] = []
+        cur: List[int] = []
+        for idx, (kind, _val) in enumerate(raw_segs):
+            if kind in {"punct", "pause"}:
+                if cur:
+                    clauses.append(cur)
+                    cur = []
+            else:
+                cur.append(idx)
+        if cur:
+            clauses.append(cur)
+
+        out = list(rebuilt)
+        clause_word_lists: List[List[str]] = []
+        clause_meta: List[Tuple[List[int], List[Tuple[int, int, str]]]] = []
+
+        for seg_indices in clauses:
+            kinds = {raw_segs[i][0] for i in seg_indices}
+            if "persian" not in kinds or not (kinds & {"latin", "latin_fa"}):
+                continue
+            words: List[str] = []
+            # Map each segment in this clause -> (seg_idx, word_start_idx, seg_kind)
+            seg_word_pos: List[Tuple[int, int, str]] = []
+            for s_idx in seg_indices:
+                kind, raw_val = raw_segs[s_idx]
+                start_w = len(words)
+                if kind == "persian":
+                    ws = [w for w, _, _ in word_byte_spans(raw_val)]
+                    words.extend(ws)
+                elif kind == "latin_fa":
+                    pair = split_latin_fa_suffix(raw_val)
+                    suffix = pair[1] if pair else ""
+                    words.append(f"سیستم{suffix}")
+                else:  # latin
+                    words.append("سیستم")
+                seg_word_pos.append((s_idx, start_w, kind))
+            if len(words) >= 2:
+                clause_word_lists.append(words)
+                clause_meta.append((seg_indices, seg_word_pos))
+
+        if not clause_word_lists:
+            return out
+
+        probs_batch = tagger.predict_probs_batch(clause_word_lists, batch_size=len(clause_word_lists))
+        latin_ez_thr = max(0.55, float(tagger.threshold))
+
+        for words, probs, (_seg_indices, seg_word_pos) in zip(clause_word_lists, probs_batch, clause_meta):
+            for pos_i, (s_idx, w_start, kind) in enumerate(seg_word_pos):
+                if pos_i + 1 >= len(seg_word_pos):
+                    continue
+                nxt_s_idx, nxt_w_start, nxt_kind = seg_word_pos[pos_i + 1]
+
+                # Case 1: Persian segment ending immediately before a Latin / Latin+FA segment
+                if kind == "persian" and nxt_kind in {"latin", "latin_fa"}:
+                    raw_fa = raw_segs[s_idx][1]
+                    fa_words = [w for w, _, _ in word_byte_spans(raw_fa)]
+                    ph_toks = out[s_idx][1].split()
+                    if not fa_words or len(fa_words) != len(ph_toks):
+                        continue
+                    last_w = fa_words[-1]
+                    last_w_idx = w_start + len(fa_words) - 1
+                    clean_w = last_w.replace("\u064e", "").replace("\u0650", "").replace("\u064f", "").replace("\u0651", "")
+                    if clean_w in BUILTIN_YE_WORDS or clean_w in NON_EZAFE_HEADS or RE_SUPERLATIVE.search(clean_w):
+                        continue
+                    cand = ezafe_candidates(last_w, ph_toks[-1])
+                    if cand is None:
+                        continue
+                    no_ez, with_ez, _ = cand
+                    want_ez = float(probs[last_w_idx]) >= float(tagger.threshold)
+                    ph_toks[-1] = with_ez if want_ez else no_ez
+                    out[s_idx] = ("persian", " ".join(ph_toks))
+
+                # Case 2: Phonemized Latin segment immediately before a Persian segment (e.g. `Latency سرور`)
+                elif kind == "latin" and nxt_kind == "persian" and phonemize_latin:
+                    raw_lat = raw_segs[s_idx][1].strip()
+                    if not re.search(r"[A-Za-z]", raw_lat) or len(raw_lat.split()) > 3:
+                        continue
+                    nxt_w = words[nxt_w_start] if nxt_w_start < len(words) else ""
+                    clean_nxt = nxt_w.replace("\u064e", "").replace("\u0650", "").replace("\u064f", "").replace("\u0651", "")
+                    if clean_nxt in HARD_NO_EZAFE_NEXT or clean_nxt.endswith("\u064b"):
+                        continue
+                    if float(probs[w_start]) >= latin_ez_thr:
+                        lat_toks = out[s_idx][1].split()
+                        if lat_toks and lat_toks[-1].isalpha():
+                            tail = lat_toks[-1]
+                            if not tail.endswith(("ye",)):
+                                lat_toks[-1] = tail + ("ye" if tail[-1] in "Aiuoe" else "e")
+                                out[s_idx] = ("latin", " ".join(lat_toks))
+        return out
 
     def convert(
         self,

@@ -24,8 +24,11 @@ from nimruz_tts.api.frontend import TextChunk, TextFrontend, plan_text_chunks
 from nimruz_tts.api.schemas import SpeechRequest
 from nimruz_tts.api.voices import VoiceRegistry
 
-# Matches Stage 1 Arm C training cap (--max-prev-patches 64 = 10.24s @ 6.25 Hz)
+# Matches Stage 1 Arm C & Phase 2 training cap (--max-prev-patches 64 = 10.24s @ 6.25 Hz)
 MAX_CONT_PREV_PATCHES = 64
+# Keep multi-chunk continuation turns <= 125 Persian chars (~5-8.5s = 30-55 patches)
+# so prev_patches stays reliably inside MAX_CONT_PREV_PATCHES instead of silently resetting.
+CONT_MAX_CHUNK_CHARS = 125
 
 
 def _count_audio_patches(patches: Optional[np.ndarray], patch_size: int = 4) -> int:
@@ -96,6 +99,13 @@ class TTSService:
     ) -> Tuple[List[Tuple[TextChunk, str]], float]:
         t0 = time.perf_counter()
         planned = plan_text_chunks(text, max_chars=self.settings.max_chunk_chars)
+        if (
+            self.settings.enable_continuation
+            and len(planned) > 1
+            and hasattr(self.backend, "synthesize_with_patches")
+            and self.settings.max_chunk_chars > CONT_MAX_CHUNK_CHARS
+        ):
+            planned = plan_text_chunks(text, max_chars=CONT_MAX_CHUNK_CHARS)
         prepared: List[Tuple[TextChunk, str]] = []
         for chunk in planned:
             norm = self.frontend.prepare(
