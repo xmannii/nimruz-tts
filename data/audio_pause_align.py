@@ -182,10 +182,22 @@ def insert_audio_pauses_into_text(
     comma_min_s: float = 0.18,
     pause500_min_s: float = 0.45,
     add_terminal_punct: bool = True,
+    deepseek_marks: Optional[Dict[str, str]] = None,
 ) -> Tuple[str, Dict[str, int]]:
-    """Annotate exact transcript words with ``،`` and ``<p:500>`` strictly where real pauses occur."""
+    """Annotate exact transcript words by fusing real acoustic silence with optional DeepSeek punctuation.
+
+    When ``deepseek_marks`` (``{str(word_idx): '،' | '.' | '؟' | '!'}``) is provided:
+      - Mid-clip sentence endings (``.`` / ``؟`` / ``!``) are kept when audio confirms a pause >= 100 ms
+        (plus ``<p:500>`` if the real pause is >= 420 ms).
+      - Final-word terminal punctuation comes strictly from DeepSeek (never adding a fake period on
+        incomplete clauses like ``... و`` or ``باز جالبه بدونید که``).
+      - Grammatical commas (``،``) are kept when audio confirms a pause >= 100 ms (and paired with
+        ``<p:500>`` if >= 450 ms); skipped if the speaker rushed straight through (< 100 ms).
+      - Unpunctuated real human pauses become ``<p:500>`` (>= 450 ms) or ``<p:200>`` (220–449 ms,
+        avoiding weird commas on mid-phrase hesitations like ``این <p:200> تفکر``).
+    """
     if not words or len(words) != len(word_spans):
-        return " ".join(words), {"commas": 0, "p500": 0}
+        return " ".join(words), {"commas": 0, "p200": 0, "p500": 0, "sent_ends": 0}
 
     frame_len = max(1, int(round(sr * 0.010)))
     n_all = wav_16k.size // frame_len
@@ -197,19 +209,25 @@ def insert_audio_pauses_into_text(
     else:
         speech_rms = 0.05
 
+    has_ds = deepseek_marks is not None
+    ds = deepseek_marks or {}
     out: List[str] = []
     n_commas = 0
+    n_p200 = 0
     n_p500 = 0
+    n_sent_ends = 0
     n = len(words)
     for i, w in enumerate(words):
         out.append(w)
         if i + 1 >= n:
             break
-        # Never stack punctuation if word already carries punctuation or pause tag
         if w.endswith(_TERMINAL_PUNCT) or w.startswith("<p:"):
             continue
+
+        ds_mark = ds.get(str(i), "")
         gap_ctc = word_spans[i + 1].start_s - word_spans[i].end_s
-        if gap_ctc < comma_min_s * 0.6:
+        min_check = 0.06 if ds_mark else comma_min_s * 0.6
+        if gap_ctc < min_check:
             continue
         sil_s = measure_acoustic_pause_sec(
             wav_16k,
@@ -218,27 +236,60 @@ def insert_audio_pauses_into_text(
             sr=sr,
             speech_rms=speech_rms,
         )
-        # Require BOTH CTC gap and physical RMS silence so stretched vowels never trigger pauses
         eff_pause = min(gap_ctc + 0.04, sil_s) if sil_s > 0 else 0.0
         clean_w = _PUNCT_STRIP_RE.sub("", w)
-        if eff_pause >= pause500_min_s and clean_w not in {"و"}:
-            out.append("<p:500>")
-            n_p500 += 1
-        elif eff_pause >= comma_min_s and clean_w not in _DANGLING_END_WORDS:
-            out[-1] = f"{w}،"
-            n_commas += 1
+
+        if has_ds:
+            if ds_mark in {".", "؟", "!"}:
+                if eff_pause >= 0.42:
+                    out[-1] = f"{w}{ds_mark}"
+                    out.append("<p:500>")
+                    n_sent_ends += 1
+                    n_p500 += 1
+                elif eff_pause >= 0.10:
+                    out[-1] = f"{w}{ds_mark}"
+                    n_sent_ends += 1
+            elif ds_mark == "،":
+                if eff_pause >= pause500_min_s:
+                    out[-1] = f"{w}،"
+                    out.append("<p:500>")
+                    n_commas += 1
+                    n_p500 += 1
+                elif eff_pause >= 0.10:
+                    out[-1] = f"{w}،"
+                    n_commas += 1
+            else:
+                # No text punctuation, but speaker physically paused for emphasis/breath
+                if eff_pause >= pause500_min_s and clean_w not in {"و"}:
+                    out.append("<p:500>")
+                    n_p500 += 1
+                elif eff_pause >= 0.22 and clean_w not in _DANGLING_END_WORDS:
+                    out.append("<p:200>")
+                    n_p200 += 1
+        else:
+            if eff_pause >= pause500_min_s and clean_w not in {"و"}:
+                out.append("<p:500>")
+                n_p500 += 1
+            elif eff_pause >= comma_min_s and clean_w not in _DANGLING_END_WORDS:
+                out[-1] = f"{w}،"
+                n_commas += 1
 
     text = " ".join(out)
-    if add_terminal_punct and text and not text.endswith(_TERMINAL_PUNCT):
+    if has_ds:
+        end_mark = ds.get(str(n - 1), "")
+        if end_mark in {".", "؟", "!"} and text and not text.endswith(_TERMINAL_PUNCT):
+            text = f"{text}{end_mark}"
+            n_sent_ends += 1
+    elif add_terminal_punct and text and not text.endswith(_TERMINAL_PUNCT):
         last_clean = _PUNCT_STRIP_RE.sub("", words[-1])
         if last_clean and last_clean not in _DANGLING_END_WORDS:
-            # Check final clause for Persian interrogative markers
             tail_words = [_PUNCT_STRIP_RE.sub("", tw) for tw in words[max(0, n - 10) :]]
             if any(tw in _QUESTION_WORDS for tw in tail_words):
                 text = f"{text}؟"
             else:
                 text = f"{text}."
-    return text, {"commas": n_commas, "p500": n_p500}
+            n_sent_ends += 1
+    return text, {"commas": n_commas, "p200": n_p200, "p500": n_p500, "sent_ends": n_sent_ends}
 
 
 class PersianAudioPauseAligner:
@@ -288,15 +339,16 @@ class PersianAudioPauseAligner:
         sr: int = 16000,
         comma_min_s: float = 0.18,
         pause500_min_s: float = 0.45,
+        deepseek_marks: Optional[Dict[str, str]] = None,
     ) -> Tuple[str, Dict[str, int]]:
-        """Align ``text`` to ``wav_16k`` and insert audio-verified ``،`` / ``<p:500>`` pauses."""
+        """Align ``text`` to ``wav_16k`` and fuse audio-verified pauses with optional DeepSeek marks."""
         words = text.strip().split()
         if len(words) < 2 or wav_16k.size < sr // 2:
-            return text.strip(), {"commas": 0, "p500": 0, "aligned": 0}
+            return text.strip(), {"commas": 0, "p200": 0, "p500": 0, "sent_ends": 0, "aligned": 0}
 
         tok_ids, word_ranges = self._words_to_ctc_tokens(words)
         if not tok_ids or any(end <= start for start, end in word_ranges):
-            return text.strip(), {"commas": 0, "p500": 0, "aligned": 0}
+            return text.strip(), {"commas": 0, "p200": 0, "p500": 0, "sent_ends": 0, "aligned": 0}
 
         inputs = self.processor(
             wav_16k.astype(np.float32),
@@ -309,7 +361,7 @@ class PersianAudioPauseAligner:
 
         tok_spans = viterbi_ctc_align(log_probs, tok_ids, blank_id=self.blank_id)
         if tok_spans is None:
-            return text.strip(), {"commas": 0, "p500": 0, "aligned": 0}
+            return text.strip(), {"commas": 0, "p200": 0, "p500": 0, "sent_ends": 0, "aligned": 0}
 
         dur_s = wav_16k.size / float(sr)
         n_frames = log_probs.shape[0]
@@ -328,6 +380,7 @@ class PersianAudioPauseAligner:
             sr=sr,
             comma_min_s=comma_min_s,
             pause500_min_s=pause500_min_s,
+            deepseek_marks=deepseek_marks,
         )
         stats["aligned"] = 1
         return annotated, stats

@@ -69,13 +69,20 @@ def test_audio_pause_insertion_matches_physical_silence_only():
 
     out, stats = insert_audio_pauses_into_text(words, spans, wav, sr=sr)
     assert out == "راستش دیروز، رفتم <p:500> خونه."
-    assert stats == {"commas": 1, "p500": 1}
+    assert stats["commas"] == 1 and stats["p500"] == 1
 
     # Stretched vowel (loud audio during supposed CTC gap) must NOT insert a comma
     wav_loud = np.full_like(wav, 0.5)
     out_loud, stats_loud = insert_audio_pauses_into_text(words, spans, wav_loud, sr=sr)
     assert out_loud == "راستش دیروز رفتم خونه."
-    assert stats_loud == {"commas": 0, "p500": 0}
+    assert stats_loud["commas"] == 0 and stats_loud["p500"] == 0
+
+    # DeepSeek hybrid fusion: mid-clip sentence break + pause -> '. <p:500>', un-paused comma ignored,
+    # unpunctuated 260ms hesitation -> '<p:200>', and incomplete clause omits fake terminal period
+    ds_marks = {"0": "،", "2": "."}  # word 0 has 0.02s gap (dropped!), word 2 has 0.55s pause -> '. <p:500>'
+    out_hyb, stats_hyb = insert_audio_pauses_into_text(words, spans, wav, sr=sr, deepseek_marks=ds_marks)
+    assert out_hyb == "راستش دیروز <p:200> رفتم. <p:500> خونه"
+    assert stats_hyb == {"commas": 0, "p200": 1, "p500": 1, "sent_ends": 1}
 
 
 def test_question_terminal_and_pause_tag_check_label():

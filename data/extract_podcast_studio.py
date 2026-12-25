@@ -309,6 +309,12 @@ def main() -> None:
         default="jonatasgrosman/wav2vec2-large-xlsr-53-persian",
         help="Apache-2.0 Persian CTC model for --align-pauses",
     )
+    parser.add_argument(
+        "--punct-map",
+        type=Path,
+        default=None,
+        help="Optional DeepSeek word-exact punctuation JSONL (e.g. podcast_studio_deepseek_punct.jsonl) fused with --align-pauses",
+    )
     parser.add_argument("--push-to-hub", type=str, default="", help="Private HF latent dataset repo (e.g. xmanii/nimruz-caramel2-latents)")
     args = parser.parse_args()
 
@@ -420,6 +426,15 @@ def main() -> None:
         from nimruz_tts.api.audio import trim_chunk_edges
     else:
         trim_chunk_edges = None  # type: ignore[assignment]
+    deepseek_punct_by_id: Dict[str, Dict[str, str]] = {}
+    if args.punct_map is not None and args.punct_map.exists():
+        with args.punct_map.open(encoding="utf-8") as pf:
+            for line in pf:
+                if line.strip():
+                    rec = json.loads(line)
+                    if rec.get("ok") and isinstance(rec.get("marks"), dict):
+                        deepseek_punct_by_id[str(rec["id"])] = rec["marks"]
+        print(f"[{src_tag}] Loaded {len(deepseek_punct_by_id):,} DeepSeek punctuation maps from {args.punct_map}", flush=True)
     pause_totals: Counter = Counter()
     buffer: List[dict] = []
 
@@ -551,12 +566,19 @@ def main() -> None:
                 if len(text_clean) < 4:
                     continue
                 if aligner is not None:
-                    text_clean, pstats = aligner.align_and_annotate(wav_16k, text_clean, sr=16000)
+                    ds_marks = deepseek_punct_by_id.get(str(r["id"]))
+                    text_clean, pstats = aligner.align_and_annotate(
+                        wav_16k, text_clean, sr=16000, deepseek_marks=ds_marks
+                    )
                     pause_totals["aligned"] += int(pstats.get("aligned", 0))
                     pause_totals["commas"] += int(pstats.get("commas", 0))
+                    pause_totals["p200"] += int(pstats.get("p200", 0))
                     pause_totals["p500"] += int(pstats.get("p500", 0))
+                    pause_totals["sent_ends"] += int(pstats.get("sent_ends", 0))
+                    if ds_marks is not None:
+                        pause_totals["deepseek_fused"] += 1
                     if encoded < 8:
-                        print(f"  [align sample {encoded + 1}] {text_clean[:140]}", flush=True)
+                        print(f"  [align sample {encoded + 1}] {text_clean[:160]}", flush=True)
                 cps = len(text_clean.replace(" ", "")) / max(dur, 0.5)
                 metrics = acoustic_metrics(wav_16k, 16000)
                 patches = vae.encode_patches(wav_16k).cpu().to(torch.float16).contiguous()
