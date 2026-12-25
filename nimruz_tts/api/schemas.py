@@ -71,6 +71,7 @@ class WSStreamRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     type: Literal["speak", "synthesize", "ping"] = Field(default="speak")
+    model: Optional[str] = Field(default=None, description="Optional model identifier override.")
     text: Optional[str] = Field(default=None, description="Text to speak.")
     input: Optional[str] = Field(default=None, description="Alias for `text`.")
     voice: Optional[str] = Field(default=None)

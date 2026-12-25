@@ -306,6 +306,10 @@
 
       <div class="row">
         <label>
+          Model
+          <select id="modelSelect"></select>
+        </label>
+        <label>
           Voice
           <select id="voiceSelect"></select>
         </label>
@@ -562,6 +566,43 @@
       setBusy(false);
     }
 
+    async function loadVoicesForModel(modelId) {
+      const qs = modelId ? `?model=${encodeURIComponent(modelId)}` : "";
+      const vr = await fetch(`${baseUrl()}/v1/voices${qs}`, { headers: authHeaders() });
+      if (!vr.ok) return;
+      const vdata = await vr.json();
+      const sel = $("voiceSelect");
+      const prev = sel.value;
+      sel.innerHTML = "";
+      const items = vdata.data || [];
+      const hasTags = items.some((v) => (v.tags || []).includes("R") || (v.tags || []).includes("G"));
+      const addOpt = (parent, v) => {
+        const opt = document.createElement("option");
+        opt.value = v.id;
+        const gender = v.gender ? ` · ${v.gender}` : "";
+        const baseLabel = v.name && v.name !== v.id ? `${v.name} (${v.id})` : v.id;
+        opt.textContent = `${baseLabel}${gender}`;
+        parent.appendChild(opt);
+      };
+      if (hasTags) {
+        const groups = [
+          { label: "Recordings [R]", list: items.filter((v) => (v.tags || []).includes("R")) },
+          { label: "Studio Cast [G]", list: items.filter((v) => (v.tags || []).includes("G")) },
+          { label: "Other Voices", list: items.filter((v) => !(v.tags || []).includes("R") && !(v.tags || []).includes("G")) },
+        ];
+        for (const g of groups) {
+          if (!g.list.length) continue;
+          const og = document.createElement("optgroup");
+          og.label = g.label;
+          for (const v of g.list) addOpt(og, v);
+          sel.appendChild(og);
+        }
+      } else {
+        for (const v of items) addOpt(sel, v);
+      }
+      if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+    }
+
     async function checkHealth() {
       showError("");
       try {
@@ -572,40 +613,25 @@
         $("healthPill").className = "status-pill " + (h.ready ? "ok" : "");
         $("healthPill").textContent = `${h.model} · ${h.backend} (${h.device}) · g2p:${h.g2p_loaded ? "on" : "off"}`;
 
-        const vr = await fetch(`${baseUrl()}/v1/voices`, { headers: authHeaders() });
-        if (vr.ok) {
-          const vdata = await vr.json();
-          const sel = $("voiceSelect");
-          const prev = sel.value;
-          sel.innerHTML = "";
-          const items = vdata.data || [];
-          const hasTags = items.some((v) => (v.tags || []).includes("R") || (v.tags || []).includes("G"));
-          const addOpt = (parent, v) => {
+        const mr = await fetch(`${baseUrl()}/v1/models`, { headers: authHeaders() });
+        const msel = $("modelSelect");
+        const prevModel = msel.value;
+        msel.innerHTML = "";
+        let activeModel = h.model;
+        if (mr.ok) {
+          const mdata = await mr.json();
+          for (const m of (mdata.data || [])) {
             const opt = document.createElement("option");
-            opt.value = v.id;
-            const gender = v.gender ? ` · ${v.gender}` : "";
-            const baseLabel = v.name && v.name !== v.id ? `${v.name} (${v.id})` : v.id;
-            opt.textContent = `${baseLabel}${gender}`;
-            parent.appendChild(opt);
-          };
-          if (hasTags) {
-            const groups = [
-              { label: "Recordings [R]", list: items.filter((v) => (v.tags || []).includes("R")) },
-              { label: "Studio Cast [G]", list: items.filter((v) => (v.tags || []).includes("G")) },
-              { label: "Other Voices", list: items.filter((v) => !(v.tags || []).includes("R") && !(v.tags || []).includes("G")) },
-            ];
-            for (const g of groups) {
-              if (!g.list.length) continue;
-              const og = document.createElement("optgroup");
-              og.label = g.label;
-              for (const v of g.list) addOpt(og, v);
-              sel.appendChild(og);
-            }
-          } else {
-            for (const v of items) addOpt(sel, v);
+            opt.value = m.id;
+            opt.textContent = m.id;
+            msel.appendChild(opt);
           }
-          if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+          if (prevModel && [...msel.options].some((o) => o.value === prevModel)) {
+            msel.value = prevModel;
+          }
+          activeModel = msel.value || h.model;
         }
+        await loadVoicesForModel(activeModel);
       } catch (err) {
         $("dot").className = "dot err";
         $("healthPill").className = "status-pill err";
@@ -630,6 +656,7 @@
           headers: { "Content-Type": "application/json", ...authHeaders() },
           signal: activeAbort.signal,
           body: JSON.stringify({
+            model: $("modelSelect").value || undefined,
             input: $("textInput").value,
             voice: $("voiceSelect").value || undefined,
             tone: $("toneSelect").value,
@@ -701,6 +728,7 @@
 
       ws.onopen = () => {
         ws.send(JSON.stringify({
+          model: $("modelSelect").value || undefined,
           text: $("textInput").value,
           voice: $("voiceSelect").value || undefined,
           tone: $("toneSelect").value,
@@ -774,6 +802,7 @@
       };
     }
 
+    $("modelSelect").onchange = () => loadVoicesForModel($("modelSelect").value);
     $("refreshBtn").onclick = checkHealth;
     $("stopBtn").onclick = stopPlayback;
     $("speakBtn").onclick = () => (mode === "ws" ? speakWs() : speakHttp());

@@ -287,6 +287,28 @@ def main() -> None:
     parser.add_argument("--min-speaker-sec", type=float, default=60.0)
     parser.add_argument("--max-speaker-share", type=float, default=0.15)
     parser.add_argument("--require-approved", action="store_true")
+    parser.add_argument(
+        "--source-tag",
+        type=str,
+        default="podcast_studio",
+        help="Source & shard prefix name (default: podcast_studio; use podcast_studio_p2 for onset-cleaned + pause-aligned shards)",
+    )
+    parser.add_argument(
+        "--clean-onset",
+        action="store_true",
+        help="Strip isolated pre-speech mouth clicks/pops & dead lead-in via trim_chunk_edges before AudioVAE V2 encoding",
+    )
+    parser.add_argument(
+        "--align-pauses",
+        action="store_true",
+        help="Run Apache-2.0 Wav2Vec2 CTC + RMS silence alignment to insert real audio-verified '،' / '<p:500>' pauses",
+    )
+    parser.add_argument(
+        "--aligner-model",
+        type=str,
+        default="jonatasgrosman/wav2vec2-large-xlsr-53-persian",
+        help="Apache-2.0 Persian CTC model for --align-pauses",
+    )
     parser.add_argument("--push-to-hub", type=str, default="", help="Private HF latent dataset repo (e.g. xmanii/nimruz-caramel2-latents)")
     args = parser.parse_args()
 
@@ -327,7 +349,14 @@ def main() -> None:
     if not admitted:
         raise RuntimeError("Zero clips passed pure-studio admission.")
 
-    src_tag = "podcast_studio"
+    src_tag = args.source_tag.strip() or "podcast_studio"
+    report["source_tag"] = src_tag
+    report["clean_onset"] = bool(args.clean_onset)
+    report["align_pauses"] = bool(args.align_pauses)
+    report_path = args.out_dir / (
+        "podcast_admission_report.json" if src_tag == "podcast_studio" else f"{src_tag}_admission_report.json"
+    )
+    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     manifest_path = args.out_dir / f"manifest_{src_tag}.jsonl"
     seen_ids: set[str] = set()
     shard_num = 0
@@ -381,6 +410,17 @@ def main() -> None:
     # Stream-download only admitted FLACs in shard-sized chunks via /resolve/main/
     # (uses HF's 5,000 req/5min resolver bucket with 0 Xet API calls and 429-safe backoff).
     vae = AudioVAEV2Encoder.from_checkpoint(args.audiovae, device=args.device)
+    aligner = None
+    if args.align_pauses:
+        from data.audio_pause_align import PersianAudioPauseAligner
+
+        print(f"[{src_tag}] Loading Apache-2.0 CTC pause aligner ({args.aligner_model}) on {args.device}...", flush=True)
+        aligner = PersianAudioPauseAligner(model_id=args.aligner_model, device=args.device)
+    if args.clean_onset:
+        from nimruz_tts.api.audio import trim_chunk_edges
+    else:
+        trim_chunk_edges = None  # type: ignore[assignment]
+    pause_totals: Counter = Counter()
     buffer: List[dict] = []
 
     def flush_shard() -> None:
@@ -490,6 +530,14 @@ def main() -> None:
                 if args.cleanup_audio:
                     audio_file.unlink(missing_ok=True)
                 wav_16k = resample_16k(wav, sr)
+                if trim_chunk_edges is not None:
+                    wav_16k = trim_chunk_edges(
+                        wav_16k,
+                        rate=16000,
+                        keep_lead_ms=18.0,
+                        keep_tail_ms=35.0,
+                        fade_ms=14.0,
+                    )
                 dur = len(wav_16k) / 16000.0
                 if dur < 1.2 or dur > 19.0:
                     continue
@@ -502,6 +550,13 @@ def main() -> None:
                 text_clean = normalize_for_tts(str(r["text"]), expand_numbers=True, keep_harakat=True)
                 if len(text_clean) < 4:
                     continue
+                if aligner is not None:
+                    text_clean, pstats = aligner.align_and_annotate(wav_16k, text_clean, sr=16000)
+                    pause_totals["aligned"] += int(pstats.get("aligned", 0))
+                    pause_totals["commas"] += int(pstats.get("commas", 0))
+                    pause_totals["p500"] += int(pstats.get("p500", 0))
+                    if encoded < 8:
+                        print(f"  [align sample {encoded + 1}] {text_clean[:140]}", flush=True)
                 cps = len(text_clean.replace(" ", "")) / max(dur, 0.5)
                 metrics = acoustic_metrics(wav_16k, 16000)
                 patches = vae.encode_patches(wav_16k).cpu().to(torch.float16).contiguous()
@@ -541,7 +596,23 @@ def main() -> None:
         session.close()
         if args.cleanup_audio:
             shutil.rmtree(args.download_dir / "data", ignore_errors=True)
-    print(f"[podcast_studio] Done: encoded={encoded}, skipped_missing={skipped_missing}", flush=True)
+    report["completed"] = True
+    report["encoded_rows"] = len(seen_ids) + encoded
+    report["skipped_missing"] = skipped_missing
+    report["pause_stats"] = dict(pause_totals)
+    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    if args.push_to_hub and api is not None:
+        api.upload_file(
+            path_or_fileobj=str(report_path),
+            path_in_repo=report_path.name,
+            repo_id=args.push_to_hub,
+            repo_type="dataset",
+            commit_message=f"Mark {src_tag} extraction complete ({report['encoded_rows']} clips)",
+        )
+    print(
+        f"[{src_tag}] Done: encoded={encoded}, skipped_missing={skipped_missing}, pause_stats={dict(pause_totals)}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

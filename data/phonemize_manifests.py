@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Dict, List
@@ -25,6 +26,8 @@ from typing import Dict, List
 import torch
 
 from nimruz_tts.g2p_negara import DEFAULT_NEGARA_DIR, NegaraG2P, has_persian, normalize_mixed_text, surface_words
+
+_PAUSE_TAG_RE = re.compile(r"<p:\d{2,4}>")
 
 
 def collect_persian_rows(data_dir: Path, exclude_sources: set[str] | None = None) -> List[tuple[str, str]]:
@@ -72,17 +75,25 @@ def fingerprint(text: str) -> str:
 
 
 def frontend_fingerprint(model_dir: Path, head: Path | None, num_beams: int,
-                         phonemize_latin: bool, tag_latin: bool) -> str:
+                         phonemize_latin: bool, tag_latin: bool,
+                         parsbert_dir: Path | None = None) -> str:
     """Bind a resumable label to the converter, weights and decoding options."""
     h = hashlib.sha256()
-    h.update(json.dumps([num_beams, phonemize_latin, tag_latin, "normalize=True"]).encode())
+    h.update(json.dumps([num_beams, phonemize_latin, tag_latin, "normalize=True", bool(parsbert_dir)]).encode())
     pkg = Path(__file__).resolve().parents[1] / "nimruz_tts"
     files = [(name, pkg / name) for name in
-             ("g2p_negara.py", "ezafe_head.py", "fa_pronunciation.py", "textnorm.py")]
+             ("g2p_negara.py", "ezafe_head.py", "parsbert_ezafe.py", "fa_pronunciation.py", "textnorm.py")
+             if (pkg / name).exists()]
     files.extend((p.name, p) for p in sorted(model_dir.glob("*"))
                  if p.is_file() and p.suffix in {".safetensors", ".bin", ".json", ".model", ".txt"})
     if head is not None:
         files.append(("ezafe_head", head))
+    if parsbert_dir is not None:
+        files.extend(
+            (f"parsbert/{p.name}", p)
+            for p in sorted(parsbert_dir.glob("*"))
+            if p.is_file() and p.suffix in {".safetensors", ".bin", ".json", ".txt"}
+        )
     for name, path in files:
         with path.open("rb") as stream:
             h.update(name.encode() + b"\0" + hashlib.file_digest(stream, "sha256").digest())
@@ -91,10 +102,11 @@ def frontend_fingerprint(model_dir: Path, head: Path | None, num_beams: int,
 
 def check_label(text: str, phones: str, phonemize_latin: bool = False) -> bool:
     """Flag severe mismatches for manual review before publishing labels."""
-    cleaned = phones.replace("<en>", "").replace("</en>", "")
+    cleaned = _PAUSE_TAG_RE.sub(" ", phones.replace("<en>", "").replace("</en>", ""))
     if not cleaned.strip() or has_persian(cleaned):
         return False
-    src = surface_words(normalize_mixed_text(text))
+    src_text = _PAUSE_TAG_RE.sub(" ", text)
+    src = surface_words(normalize_mixed_text(src_text))
     n = len(src)
     m = len(cleaned.split())
     latin_bonus = 3 * sum(1 for w in src if any("a" <= c.lower() <= "z" for c in w)) if phonemize_latin else 0
@@ -102,10 +114,11 @@ def check_label(text: str, phones: str, phonemize_latin: bool = False) -> bool:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Phonemize Persian latent manifests with Negara v7.1")
+    parser = argparse.ArgumentParser(description="Phonemize Persian latent manifests with Negara / G2P-v5")
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--negara-dir", type=Path, default=DEFAULT_NEGARA_DIR)
-    parser.add_argument("--ezafe-head", type=Path, help="Use the same trained Ezafe head as the API")
+    parser.add_argument("--ezafe-head", type=Path, help="Use the same trained G2P-v4.1 Ezafe head as the API")
+    parser.add_argument("--parsbert-dir", type=Path, default=None, help="Use Nimruz G2P-v5 ParsBERT-ZWNJ dir (e.g. weights/nimruz-g2p-v5)")
     parser.add_argument("--out", type=Path, default=None, help="Output JSONL (default: <data-dir>/phonemes_negara_v71_r4.jsonl)")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--batch-size", type=int, default=128)
@@ -125,13 +138,14 @@ def main() -> None:
     if not 0 <= args.quarantine_fraction <= 1:
         parser.error("quarantine-fraction must be in [0,1]")
     historical = {"phonemes_negara_v71_r4.jsonl", "phonemes_pashmak25_g2pv3.jsonl",
-                  "phonemes_pashmak3_g2pv3_v2.jsonl"}
-    if args.ezafe_head and (not args.out or args.out.name in historical):
-        parser.error("--ezafe-head requires a dedicated --out file, separate from historic caches")
+                  "phonemes_pashmak3_g2pv3_v2.jsonl", "phonemes_pashmak4_g2pv41.jsonl"}
+    if (args.ezafe_head or args.parsbert_dir) and (not args.out or args.out.name in historical):
+        parser.error("--ezafe-head / --parsbert-dir requires a dedicated --out file, separate from historic caches")
 
     out_path = args.out or (args.data_dir / "phonemes_negara_v71_r4.jsonl")
     frontend_id = frontend_fingerprint(args.negara_dir, args.ezafe_head, args.num_beams,
-                                       args.phonemize_latin, args.tag_latin)
+                                       args.phonemize_latin, args.tag_latin,
+                                       parsbert_dir=args.parsbert_dir)
     print(f"Frontend SHA-256: {frontend_id}", flush=True)
     exclude_sources = {s.strip() for s in args.exclude_sources.split(",") if s.strip()}
     rows = collect_persian_rows(args.data_dir, exclude_sources=exclude_sources)
@@ -163,7 +177,7 @@ def main() -> None:
 
     if todo:
         g2p = NegaraG2P(checkpoint_dir=args.negara_dir, device=args.device, num_beams=args.num_beams,
-                        ezafe_head_path=args.ezafe_head)
+                        ezafe_head_path=args.ezafe_head, parsbert_dir=args.parsbert_dir)
         t0 = time.monotonic()
         chunk_size = max(args.batch_size * 8, 512)
         if pending_path.exists() and pending_path.stat().st_size:

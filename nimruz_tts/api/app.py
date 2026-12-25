@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import gc
 import logging
 import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
-from typing import AsyncIterator, Optional
+from typing import AsyncIterator, Dict, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.exceptions import RequestValidationError
@@ -98,6 +101,7 @@ def create_app(
             default_text_mode=cfg.text_mode,
             default_phonemize_latin=cfg.phonemize_latin,
             ezafe_head_path=cfg.ezafe_head_path,
+            parsbert_dir=cfg.parsbert_dir,
         )
         if voices is not None:
             active_voices = voices
@@ -117,18 +121,39 @@ def create_app(
             frontend=active_frontend,
             voices=active_voices,
         )
+        model_dirs: Dict[str, Path] = {cfg.model_id: cfg.weights_dir}
+        voice_registries: Dict[str, VoiceRegistry] = {cfg.model_id: active_voices}
+        for mid, mdir in cfg.extra_models:
+            if mid not in model_dirs and mdir.exists():
+                model_dirs[mid] = mdir
+                vp = mdir / "voices.safetensors"
+                vm = mdir / "voices.json"
+                voice_registries[mid] = VoiceRegistry.from_paths(
+                    voices_path=vp if vp.exists() else None,
+                    manifest_path=vm if vm.exists() else None,
+                    voice_ids=None,
+                    default_voice=None,
+                    sample_rate=active_backend.sample_rate,
+                )
+
         app.state.service = service
+        app.state.active_model_id = cfg.model_id
+        app.state.model_dirs = model_dirs
+        app.state.voice_registries = voice_registries
+        app.state.frontend = active_frontend
+        app.state.model_switch_lock = asyncio.Lock()
         if cfg.warmup_on_startup:
             await service.warmup()
         app.state.ready = True
         logger.info(
-            "Pashmak TTS ready | model=%s backend=%s device=%s weights=%s voices=%s g2p=%s",
+            "Pashmak TTS ready | models=%s active=%s backend=%s device=%s voices=%s g2p=%s parsbert=%s",
+            list(model_dirs.keys()),
             cfg.model_id,
             active_backend.backend_name,
             active_backend.device,
-            cfg.weights_dir,
             active_voices.voice_ids(),
             cfg.g2p_dir if active_frontend.g2p_loaded else "off",
+            cfg.parsbert_dir if cfg.parsbert_dir else "off",
         )
         try:
             yield
@@ -236,24 +261,99 @@ def create_app(
     # OpenAI-compatible Models & Voices
     # ------------------------------------------------------------------
 
+    async def resolve_service(target_app: FastAPI, requested_model: Optional[str]) -> TTSService:
+        svc: Optional[TTSService] = getattr(target_app.state, "service", None)
+        if svc is None or not getattr(target_app.state, "ready", False):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="TTS engine is still starting up.",
+            )
+        model_dirs: Dict[str, Path] = getattr(target_app.state, "model_dirs", {})
+        if not requested_model or requested_model not in model_dirs:
+            return svc
+        if getattr(target_app.state, "active_model_id", None) == requested_model:
+            return svc
+
+        # Swap active backend cleanly under lock so 16 GB unified memory stays lean
+        lock: asyncio.Lock = target_app.state.model_switch_lock
+        async with lock:
+            if getattr(target_app.state, "active_model_id", None) == requested_model:
+                return target_app.state.service
+            old_svc: TTSService = target_app.state.service
+            new_dir = model_dirs[requested_model]
+            logger.info("Switching active TTS model: %s -> %s (%s)", target_app.state.active_model_id, requested_model, new_dir)
+
+            def _swap() -> TTSService:
+                exec_obj = getattr(old_svc.backend, "_executor", None)
+                if exec_obj is not None:
+                    try:
+                        exec_obj.shutdown(wait=True)
+                    except Exception:
+                        pass
+                new_cfg = replace(
+                    cfg,
+                    model_id=requested_model,
+                    weights_dir=new_dir,
+                    voices_path=None,
+                    voices_manifest=None,
+                    default_voice=None,
+                )
+                new_backend = create_backend(new_cfg)
+                new_voices = target_app.state.voice_registries.get(requested_model) or VoiceRegistry.from_paths(
+                    voices_path=(new_dir / "voices.safetensors") if (new_dir / "voices.safetensors").exists() else None,
+                    manifest_path=(new_dir / "voices.json") if (new_dir / "voices.json").exists() else None,
+                    voice_ids=new_backend.list_voice_ids(),
+                    default_voice=None,
+                    sample_rate=new_backend.sample_rate,
+                )
+                target_app.state.voice_registries[requested_model] = new_voices
+                return TTSService(
+                    settings=new_cfg,
+                    backend=new_backend,
+                    frontend=target_app.state.frontend,
+                    voices=new_voices,
+                )
+
+            new_svc = await asyncio.to_thread(_swap)
+            target_app.state.service = new_svc
+            target_app.state.active_model_id = requested_model
+            gc.collect()
+            return new_svc
+
     @app.get("/v1/models", response_model=ModelListResponse, dependencies=[Depends(require_auth)], tags=["models"])
-    async def list_models(service: TTSService = Depends(get_service)) -> ModelListResponse:
+    async def list_models(request: Request, service: TTSService = Depends(get_service)) -> ModelListResponse:
+        model_dirs: Dict[str, Path] = getattr(request.app.state, "model_dirs", {cfg.model_id: cfg.weights_dir})
         return ModelListResponse(
             data=[
                 ModelInfo(
-                    id=cfg.model_id,
+                    id=mid,
                     sample_rate=service.backend.sample_rate,
                 )
+                for mid in model_dirs
             ]
         )
 
     @app.get("/v1/voices", response_model=VoiceListResponse, dependencies=[Depends(require_auth)], tags=["voices"])
-    async def list_voices(service: TTSService = Depends(get_service)) -> VoiceListResponse:
+    async def list_voices(
+        request: Request,
+        model: Optional[str] = None,
+        service: TTSService = Depends(get_service),
+    ) -> VoiceListResponse:
+        regs: Dict[str, VoiceRegistry] = getattr(request.app.state, "voice_registries", {})
+        if model and model in regs:
+            return VoiceListResponse(data=regs[model].list_voices())
         return VoiceListResponse(data=service.voices.list_voices())
 
     @app.get("/v1/voices/{voice_id}", response_model=VoiceInfo, dependencies=[Depends(require_auth)], tags=["voices"])
-    async def get_voice(voice_id: str, service: TTSService = Depends(get_service)) -> VoiceInfo:
-        info = service.voices.get(voice_id)
+    async def get_voice(
+        voice_id: str,
+        request: Request,
+        model: Optional[str] = None,
+        service: TTSService = Depends(get_service),
+    ) -> VoiceInfo:
+        regs: Dict[str, VoiceRegistry] = getattr(request.app.state, "voice_registries", {})
+        reg = regs[model] if (model and model in regs) else service.voices
+        info = reg.get(voice_id)
         if info is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Voice {voice_id!r} not found.")
         return info
@@ -268,6 +368,7 @@ def create_app(
         request: Request,
         service: TTSService = Depends(get_service),
     ):
+        service = await resolve_service(request.app, req.model)
         req_id = getattr(request.state, "request_id", "-")
         preview = req.input if len(req.input) <= 120 else req.input[:117] + "..."
         if req.stream:
@@ -447,7 +548,8 @@ def create_app(
                 t0 = time.perf_counter()
                 try:
                     assert msg.text is not None
-                    resolved_voice, normalized_text, total_chunks, chunk_iter = await svc.stream_audio(
+                    active_svc = await resolve_service(websocket.app, msg.model)
+                    resolved_voice, normalized_text, total_chunks, chunk_iter = await active_svc.stream_audio(
                         text=msg.text,
                         voice=msg.voice,
                         tone=msg.tone or "normal",

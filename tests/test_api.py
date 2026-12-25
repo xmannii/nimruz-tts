@@ -465,5 +465,36 @@ def test_torch_vocoder_streaming_and_mlx_parity():
     mlx_voc = caramel_mod.CaramelVocoder(CARAMEL_DIR / "vocoder.safetensors", rates)
     full_mlx = mlx_voc.decode(mx.array(latents_np))
     assert full_mlx.shape == full_pt.shape
-    max_mlx_diff = float(np.max(np.abs(full_pt - full_mlx)))
+    max_mlx_diff = float(np.max(np.abs(full_mlx - full_pt)))
     assert max_mlx_diff < 5e-4, f"PyTorch vs MLX vocoder drift: {max_mlx_diff}"
+
+
+def test_trim_chunk_edges_removes_vocoder_pop_and_lip_smack():
+    from nimruz_tts.api.audio import master_audio, trim_chunk_edges
+
+    sr = 48000
+    t = np.arange(sr, dtype=np.float32) / sr
+    # 1. Synthetic signal with an isolated 0-70ms lip-smack (-12 dB), 50ms valley, then real speech at 120ms
+    wav = np.zeros(sr, dtype=np.float32)
+    wav[int(0.01 * sr) : int(0.07 * sr)] = 0.25 * np.sin(2 * np.pi * 1200 * t[: int(0.06 * sr)])
+    wav[int(0.12 * sr) : int(0.85 * sr)] = 0.6 * np.sin(2 * np.pi * 220 * t[: int(0.73 * sr)])
+    trimmed = trim_chunk_edges(wav, rate=sr)
+    # Lip-smack (10-70ms) must be gone -> trimmed audio is much shorter than 0.85s + lead (~0.77s, not 0.90s)
+    assert 0.70 * sr < len(trimmed) < 0.82 * sr
+    # Opening 5ms must be ramped smoothly near zero
+    assert float(np.max(np.abs(trimmed[: int(0.002 * sr)]))) < 0.05
+
+    # 2. De-fizz mastering attenuates 18 kHz static without touching 400 Hz voice body
+    tone_body = 0.2 * np.sin(2 * np.pi * 400.0 * t)
+    tone_hiss = 0.05 * np.sin(2 * np.pi * 18000.0 * t)
+    sig = (tone_body + tone_hiss).astype(np.float32)
+    out_defizz = master_audio(sig, rate=sr, defizz=True)
+    out_raw = master_audio(sig, rate=sr, defizz=False)
+    freqs = np.fft.rfftfreq(len(sig), d=1.0 / sr)
+    p_defizz = np.abs(np.fft.rfft(out_defizz))
+    p_raw = np.abs(np.fft.rfft(out_raw))
+    idx_body = int(np.argmin(np.abs(freqs - 400.0)))
+    idx_hiss = int(np.argmin(np.abs(freqs - 18000.0)))
+    ratio_defizz = p_defizz[idx_hiss] / max(p_defizz[idx_body], 1e-9)
+    ratio_raw = p_raw[idx_hiss] / max(p_raw[idx_body], 1e-9)
+    assert ratio_defizz < ratio_raw * 0.55

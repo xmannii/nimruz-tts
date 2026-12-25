@@ -12,3 +12,5 @@ outputs/
 .DS_Store
 podcast-data/
 recordings/
+.env
+.env.*

@@ -20,6 +20,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model-id", default=None, help="Advertised model ID (default: pashmak-2).")
     p.add_argument("--backend", choices=("auto", "mlx", "torch", "mock"), default=None)
     p.add_argument("--weights-dir", type=Path, default=None, help="Exported Caramel-2 / Pashmak model dir.")
+    p.add_argument(
+        "--extra-model",
+        action="append",
+        default=None,
+        help="Additional selectable model as id=path (repeatable, e.g. --extra-model pashmak-4-6000=outputs/serve_pashmak4_6000).",
+    )
     p.add_argument("--voices-path", type=Path, default=None, help="Override path to voices.safetensors.")
     p.add_argument("--voices-manifest", type=Path, default=None, help="Optional voices metadata JSON.")
     p.add_argument("--g2p-dir", type=Path, default=None, help="Path to Nimruz G2P-v3 / Negara checkpoint.")
@@ -55,6 +61,14 @@ def main() -> None:
         updates["backend"] = args.backend
     if args.weights_dir is not None:
         updates["weights_dir"] = args.weights_dir
+    if args.extra_model:
+        extras = list(settings.extra_models)
+        for spec in args.extra_model:
+            if "=" not in spec:
+                raise SystemExit(f"Expected --extra-model id=path, got {spec!r}")
+            mid, p = spec.split("=", 1)
+            extras.append((mid.strip(), Path(p.strip()).expanduser().resolve()))
+        updates["extra_models"] = tuple(extras)
     if args.voices_path is not None:
         updates["voices_path"] = args.voices_path
     if args.voices_manifest is not None:

@@ -54,6 +54,27 @@ def _default_ezafe_head_path() -> Optional[Path]:
     return v4 if v4.exists() else None
 
 
+def _default_parsbert_dir() -> Optional[Path]:
+    v5 = REPO_ROOT / "weights" / "nimruz-g2p-v5"
+    return v5 if (v5 / "model.safetensors").exists() else None
+
+
+def _parse_extra_models(raw: Optional[str]) -> Tuple[Tuple[str, Path], ...]:
+    if not raw:
+        return ()
+    out = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item or "=" not in item:
+            continue
+        mid, p = item.split("=", 1)
+        mid = mid.strip()
+        p_obj = Path(p.strip()).expanduser().resolve()
+        if mid and p_obj.exists():
+            out.append((mid, p_obj))
+    return tuple(out)
+
+
 def _parse_csv(raw: Optional[str]) -> Tuple[str, ...]:
     if not raw:
         return ()
@@ -71,10 +92,12 @@ class APISettings:
     model_id: str = "pashmak-2"
     backend: BackendKind = "auto"
     weights_dir: Path = field(default_factory=lambda: REPO_ROOT / "weights" / "caramel-2")
+    extra_models: Tuple[Tuple[str, Path], ...] = ()
     voices_path: Optional[Path] = None
     voices_manifest: Optional[Path] = None
     g2p_dir: Optional[Path] = field(default_factory=_default_g2p_dir)
     ezafe_head_path: Optional[Path] = field(default_factory=_default_ezafe_head_path)
+    parsbert_dir: Optional[Path] = field(default_factory=_default_parsbert_dir)
     g2p_device: str = "cpu"
     text_mode: TextMode = "phoneme"
     phonemize_latin: bool = True
@@ -127,6 +150,12 @@ class APISettings:
         else:
             ezafe_head_path = _env_path("PASHMAK_EZAFE_HEAD", _default_ezafe_head_path())
 
+        parsbert_raw = os.getenv("PASHMAK_G2P_V5")
+        if parsbert_raw is not None and parsbert_raw.strip().lower() in {"none", "off", "disabled"}:
+            parsbert_dir: Optional[Path] = None
+        else:
+            parsbert_dir = _env_path("PASHMAK_G2P_V5", _default_parsbert_dir())
+
         backend_raw = os.getenv("PASHMAK_BACKEND", "auto").strip().lower()
         if backend_raw not in {"auto", "mlx", "torch", "mock"}:
             raise ValueError(f"Invalid PASHMAK_BACKEND={backend_raw!r}; expected auto|mlx|torch|mock")
@@ -143,10 +172,12 @@ class APISettings:
             model_id=os.getenv("PASHMAK_MODEL_ID", "pashmak-2").strip() or "pashmak-2",
             backend=backend_raw,  # type: ignore[arg-type]
             weights_dir=weights_dir,
+            extra_models=_parse_extra_models(os.getenv("PASHMAK_EXTRA_MODELS")),
             voices_path=_env_path("PASHMAK_VOICES_PATH"),
             voices_manifest=_env_path("PASHMAK_VOICES_MANIFEST"),
             g2p_dir=g2p_dir,
             ezafe_head_path=ezafe_head_path,
+            parsbert_dir=parsbert_dir,
             g2p_device=os.getenv("PASHMAK_G2P_DEVICE", "cpu").strip() or "cpu",
             text_mode=text_mode_raw,  # type: ignore[arg-type]
             phonemize_latin=_env_bool("PASHMAK_PHONEMIZE_LATIN", True),

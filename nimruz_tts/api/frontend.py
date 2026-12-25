@@ -202,9 +202,11 @@ class TextFrontend:
         default_phonemize_latin: bool = True,
         cache_size: int = 256,
         ezafe_head_path: Optional[Path] = None,
+        parsbert_dir: Optional[Path] = None,
     ) -> None:
         self.g2p_dir = Path(g2p_dir) if g2p_dir is not None else None
         self.ezafe_head_path = Path(ezafe_head_path) if ezafe_head_path is not None else None
+        self.parsbert_dir = Path(parsbert_dir) if parsbert_dir is not None else None
         self.device = device
         self.default_text_mode = default_text_mode
         self.default_phonemize_latin = default_phonemize_latin
@@ -216,9 +218,14 @@ class TextFrontend:
         if self.g2p_dir is not None and self.g2p_dir.exists():
             from nimruz_tts.g2p_negara import NegaraG2P
 
+            active_parsbert = (
+                self.parsbert_dir
+                if (self.parsbert_dir is not None and (self.parsbert_dir / "model.safetensors").exists())
+                else None
+            )
             active_ezafe = (
                 self.ezafe_head_path
-                if (self.ezafe_head_path is not None and self.ezafe_head_path.exists())
+                if (active_parsbert is None and self.ezafe_head_path is not None and self.ezafe_head_path.exists())
                 else None
             )
             self._g2p = NegaraG2P(
@@ -226,6 +233,7 @@ class TextFrontend:
                 device=device,
                 num_beams=1,
                 ezafe_head_path=active_ezafe,
+                parsbert_dir=active_parsbert,
             )
 
     @property

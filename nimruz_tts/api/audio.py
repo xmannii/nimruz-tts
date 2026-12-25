@@ -85,13 +85,40 @@ def wav_header_streaming(sample_rate: int = NATIVE_SAMPLE_RATE, channels: int = 
     )
 
 
+def _apply_high_shelf(
+    y: np.ndarray,
+    rate: int,
+    cutoff_hz: float = 9500.0,
+    gain_db: float = -3.0,
+    slope: float = 0.7,
+) -> np.ndarray:
+    """Apply a smooth Audio-EQ-Cookbook high-shelf biquad (used for transparent top-end de-fizz)."""
+    if rate < int(cutoff_hz * 2.2) or abs(gain_db) < 1e-3:
+        return y
+    a = 10.0 ** (gain_db / 40.0)
+    w0 = 2.0 * math.pi * cutoff_hz / rate
+    cos_w0 = math.cos(w0)
+    sin_w0 = math.sin(w0)
+    alpha = (sin_w0 / 2.0) * math.sqrt((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0)
+    two_sqrt_a_alpha = 2.0 * math.sqrt(a) * alpha
+
+    b0 = a * ((a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha)
+    b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w0)
+    b2 = a * ((a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha)
+    a0 = (a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha
+    a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cos_w0)
+    a2 = (a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha
+    return signal.lfilter([b0 / a0, b1 / a0, b2 / a0], [1.0, a1 / a0, a2 / a0], y)
+
+
 def master_audio(
     audio: np.ndarray,
     rate: int = NATIVE_SAMPLE_RATE,
     target_lufs: float = -16.0,
     voip_conditioning: bool = False,
+    defizz: bool = True,
 ) -> np.ndarray:
-    """Apply Caramel-2 style broadcast voice mastering: 72 Hz HPF, +1 dB @ 2.7 kHz EQ, -16 LUFS limiter."""
+    """Apply Caramel-2 style broadcast voice mastering: 72 Hz HPF, +1 dB @ 2.7 kHz EQ, studio de-fizz, -16 LUFS limiter."""
     import pyloudnorm as pyln
 
     x = np.asarray(audio, dtype=np.float64)
@@ -109,6 +136,12 @@ def master_audio(
         [1.0 + alpha / a, mid, 1.0 - alpha / a],
         y,
     )
+    if defizz and rate >= 36000:
+        # Gently tame AudioVAE V2 / flow-matching high-frequency speech-gated hiss (9.5-24 kHz)
+        # while keeping 0-8 kHz Persian voice body and sibilance 100% transparent.
+        y = _apply_high_shelf(y, rate=rate, cutoff_hz=9500.0, gain_db=-3.0, slope=0.7)
+        lp_sos = signal.butter(2, 15500.0, btype="lowpass", fs=rate, output="sos")
+        y = signal.sosfilt(lp_sos, y)
 
     if voip_conditioning:
         ffmpeg = find_ffmpeg()
@@ -180,15 +213,107 @@ def master_audio(
     return out.astype(np.float32)
 
 
+def _find_speech_onset_frame(
+    rms: np.ndarray,
+    peak: float,
+    frame_ms: float = 5.0,
+    threshold_db: float = -38.0,
+    valley_db: float = -34.0,
+    max_click_ms: float = 95.0,
+    min_valley_ms: float = 20.0,
+    min_sustained_ms: float = 70.0,
+    max_scan_ms: float = 750.0,
+) -> int:
+    """Find true speech start frame, skipping isolated leading vocoder pops and mouth-opening clicks.
+
+    Walks leading bursts in the opening window (up to 750 ms). A leading island is treated as a
+    mouth click / lip-smack / cold-start pop ONLY when it is short (<= 95 ms), noticeably quieter
+    than the utterance peak (or <= 65 ms), and separated by a clear low-energy valley (>= 20 ms
+    below valley_db) from a later sustained speech region (>= 70 ms). Real initial consonants
+    flowing into vowels have no valley and are never clipped.
+    """
+    thresh = peak * (10.0 ** (threshold_db / 20.0))
+    active = np.flatnonzero(rms >= thresh)
+    if active.size == 0:
+        return 0
+
+    first_active = int(active[0])
+    n_frames = len(rms)
+    max_scan = min(n_frames, int(round(max_scan_ms / frame_ms)))
+    max_click_frames = max(1, int(round(max_click_ms / frame_ms)))
+    min_valley_frames = max(1, int(round(min_valley_ms / frame_ms)))
+    min_sustained_frames = max(1, int(round(min_sustained_ms / frame_ms)))
+    valley_thresh = peak * (10.0 ** (valley_db / 20.0))
+
+    # Build contiguous islands above valley_thresh in the opening scan window
+    above = rms[:max_scan] >= valley_thresh
+    islands: list[tuple[int, int]] = []
+    i = 0
+    while i < len(above):
+        if above[i]:
+            j = i
+            while j < len(above) and above[j]:
+                j += 1
+            islands.append((i, j))
+            i = j
+        else:
+            i += 1
+
+    if len(islands) < 2:
+        return first_active
+
+    def _sustained_len(start_f: int) -> int:
+        k = start_f
+        while k < n_frames and rms[k] >= valley_thresh:
+            k += 1
+        return k - start_f
+
+    # Skip consecutive leading mouth-clicks/pops until the first true speech island
+    speech_idx = 0
+    while speech_idx + 1 < len(islands):
+        s0, e0 = islands[speech_idx]
+        s1, _e1 = islands[speech_idx + 1]
+        burst_len = e0 - s0
+        valley_len = s1 - e0
+        burst_peak = float(np.max(rms[s0:e0])) if e0 > s0 else 0.0
+        # Check if any later island in the opening window is sustained speech
+        has_sustained_ahead = any(
+            _sustained_len(isl_s) >= min_sustained_frames
+            for isl_s, _ in islands[speech_idx + 1 :]
+        )
+        # Mouth clicks / lip-smacks are short (<=95ms) and quieter than peak speech (or <=65ms)
+        is_click_level = (burst_peak < peak * 0.35) or (burst_len * frame_ms <= 65.0)
+        if (
+            burst_len <= max_click_frames
+            and valley_len >= min_valley_frames
+            and is_click_level
+            and has_sustained_ahead
+        ):
+            speech_idx += 1
+        else:
+            break
+
+    if speech_idx == 0:
+        return first_active
+
+    prev_end = islands[speech_idx - 1][1]
+    target_start = islands[speech_idx][0]
+    for k in range(max(prev_end, target_start - 3), min(n_frames, target_start + 1)):
+        if rms[k] >= thresh:
+            return k
+    return target_start
+
+
 def trim_chunk_edges(
     audio: np.ndarray,
     rate: int = NATIVE_SAMPLE_RATE,
-    threshold_db: float = -44.0,
-    keep_lead_ms: float = 25.0,
+    threshold_db: float = -38.0,
+    keep_lead_ms: float = 18.0,
     keep_tail_ms: float = 40.0,
-    fade_ms: float = 12.0,
+    fade_ms: float = 14.0,
+    trim_tail: bool = True,
 ) -> np.ndarray:
-    """Trim excess dead silence on chunk edges and apply click-free raised-cosine fades."""
+    """Trim dead silence + isolated pre-speech mouth clicks/pops and apply click-free raised-cosine fades."""
     x = np.asarray(audio, dtype=np.float32)
     if x.ndim > 1:
         x = x.reshape(-1)
@@ -199,18 +324,25 @@ def trim_chunk_edges(
     if peak < 1e-5:
         return x
 
-    frame_len = max(1, int(round(rate * 0.01)))  # 10 ms frames
+    frame_ms = 5.0
+    frame_len = max(1, int(round(rate * (frame_ms / 1000.0))))  # 5 ms frames
     n_frames = x.size // frame_len
-    if n_frames > 2:
+    if n_frames > 4:
         framed = x[: n_frames * frame_len].reshape(n_frames, frame_len)
         rms = np.sqrt(np.mean(framed * framed, axis=1) + 1e-12)
         thresh = peak * (10.0 ** (threshold_db / 20.0))
         active = np.flatnonzero(rms >= thresh)
         if active.size > 0:
+            onset_frame = _find_speech_onset_frame(
+                rms, peak=peak, frame_ms=frame_ms, threshold_db=threshold_db
+            )
             lead_samples = int(round(rate * keep_lead_ms / 1000.0))
-            tail_samples = int(round(rate * keep_tail_ms / 1000.0))
-            start = max(0, int(active[0]) * frame_len - lead_samples)
-            end = min(x.size, (int(active[-1]) + 1) * frame_len + tail_samples)
+            start = max(0, onset_frame * frame_len - lead_samples)
+            if trim_tail:
+                tail_samples = int(round(rate * keep_tail_ms / 1000.0))
+                end = min(x.size, (int(active[-1]) + 1) * frame_len + tail_samples)
+            else:
+                end = x.size
             if end > start:
                 x = x[start:end]
 
@@ -219,7 +351,8 @@ def trim_chunk_edges(
     if fade_n > 1:
         ramp = (0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, fade_n, dtype=np.float32)))).astype(np.float32)
         out[:fade_n] *= ramp
-        out[-fade_n:] *= ramp[::-1]
+        if trim_tail:
+            out[-fade_n:] *= ramp[::-1]
     return out
 
 
@@ -256,7 +389,7 @@ def stitch_audio_chunks(
     if not valid_pairs:
         return np.zeros(0, dtype=np.float32)
     if len(valid_pairs) == 1:
-        return valid_pairs[0][0]
+        return trim_chunk_edges(valid_pairs[0][0], rate=rate)
 
     trimmed = [trim_chunk_edges(wav, rate=rate) for wav, _ in valid_pairs]
 

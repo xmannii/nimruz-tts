@@ -16,6 +16,7 @@ from nimruz_tts.api.audio import (
     master_audio,
     resample_audio,
     stitch_audio_chunks,
+    trim_chunk_edges,
 )
 from nimruz_tts.api.backends.base import TTSBackend
 from nimruz_tts.api.config import APISettings
@@ -399,6 +400,12 @@ class TTSService:
                         ):
                             if cancel_event.is_set():
                                 return
+                            if not emitted_any:
+                                raw_audio = trim_chunk_edges(
+                                    raw_audio,
+                                    rate=self.backend.sample_rate,
+                                    trim_tail=False,
+                                )
                             emitted_any = True
                             out = resample_audio(raw_audio, self.backend.sample_rate, sample_rate)
                             fut = asyncio.run_coroutine_threadsafe(queue.put(out), loop)

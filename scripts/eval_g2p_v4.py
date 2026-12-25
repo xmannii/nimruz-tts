@@ -301,7 +301,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir", type=Path, default=DEFAULT_MODEL)
     parser.add_argument("--ezafe-head", type=Path, default=None)
-    parser.add_argument("--ezafe-mode", type=str, default="off", choices=["off", "simple_rule", "head"])
+    parser.add_argument("--parsbert-dir", type=Path, default=None)
+    parser.add_argument("--ezafe-mode", type=str, default="off", choices=["off", "simple_rule", "head", "parsbert"])
     parser.add_argument("--ezafe-threshold", type=float, default=None)
     parser.add_argument("--ezafe-add-threshold", type=float, default=None)
     parser.add_argument("--ezafe-remove-threshold", type=float, default=None)
@@ -320,7 +321,10 @@ def main() -> None:
         "ezafe_add_threshold": args.ezafe_add_threshold,
         "ezafe_remove_threshold": args.ezafe_remove_threshold,
     }
-    if args.ezafe_head is not None:
+    if args.parsbert_dir is not None:
+        kwargs["parsbert_dir"] = args.parsbert_dir
+        kwargs["ezafe_mode"] = "parsbert"
+    elif args.ezafe_head is not None:
         kwargs["ezafe_head_path"] = args.ezafe_head
         if args.ezafe_mode == "off":
             kwargs["ezafe_mode"] = "head"

@@ -570,6 +570,7 @@ class NegaraG2P:
         num_beams: int = 1,
         custom_overrides: Optional[Dict[str, str]] = None,
         ezafe_head_path: Optional[str | Path] = None,
+        parsbert_dir: Optional[str | Path] = None,
         ezafe_mode: str = "off",
         ezafe_threshold: Optional[float] = None,
         ezafe_add_threshold: Optional[float] = None,
@@ -583,9 +584,20 @@ class NegaraG2P:
         self.custom_overrides: Dict[str, str] = dict(NIMRUZ_DEFAULT_OVERRIDES)
         if custom_overrides:
             self.custom_overrides.update(custom_overrides)
+        self.parsbert_tagger = None
+        if parsbert_dir is not None:
+            from nimruz_tts.parsbert_ezafe import ParsBERTEzafeTagger
+
+            self.parsbert_tagger = ParsBERTEzafeTagger(
+                model_dir=Path(parsbert_dir),
+                device=str(self.device),
+                threshold=ezafe_threshold,
+            )
         self.ezafe_head: Optional[EzafeClassifier | EzafeSentenceHead] = None
         self.ezafe_meta: Dict[str, object] = {}
-        if ezafe_head_path is not None:
+        if self.parsbert_tagger is not None:
+            self.ezafe_mode = "parsbert"
+        elif ezafe_head_path is not None:
             self.ezafe_head, self.ezafe_meta = EzafeClassifier.load(Path(ezafe_head_path), device=self.device)
             self.ezafe_mode = "head" if ezafe_mode == "off" else ezafe_mode
         else:
@@ -720,8 +732,9 @@ class NegaraG2P:
     @torch.inference_mode()
     def _decode(self, spans, batch_size, beams):
         ordered = sorted(dict.fromkeys(spans), key=lambda s: len(s.encode()))
-        use_head = getattr(self, "ezafe_mode", "off") == "head" and getattr(self, "ezafe_head", None) is not None
-        use_rule = getattr(self, "ezafe_mode", "off") == "simple_rule"
+        use_parsbert = getattr(self, "ezafe_mode", "off") == "parsbert" and getattr(self, "parsbert_tagger", None) is not None
+        use_head = (not use_parsbert) and getattr(self, "ezafe_mode", "off") == "head" and getattr(self, "ezafe_head", None) is not None
+        use_rule = (not use_parsbert) and getattr(self, "ezafe_mode", "off") == "simple_rule"
         for start in range(0, len(ordered), batch_size):
             texts = ordered[start:start + batch_size]
             encoded = self.tokenizer(texts, return_tensors="pt", padding=True,
@@ -747,9 +760,15 @@ class NegaraG2P:
             else:
                 ids = self.model.generate(**encoded, max_new_tokens=limit, num_beams=beams, **kwargs)
             decoded = self.tokenizer.batch_decode(ids, skip_special_tokens=True)
+            pb_probs = None
+            if use_parsbert:
+                word_lists = [[w for w, _, _ in word_byte_spans(t)] for t in texts]
+                pb_probs = self.parsbert_tagger.predict_probs_batch(word_lists, batch_size=batch_size)
             for row_i, (text, raw) in enumerate(zip(texts, decoded)):
                 repaired = self._apply_overlay(text, raw.strip())
-                if use_head or use_rule:
+                if use_parsbert and pb_probs is not None:
+                    repaired = self.parsbert_tagger.apply_to_clause(text, repaired, pb_probs[row_i])
+                elif use_head or use_rule:
                     h = enc_hidden[row_i] if enc_hidden is not None else None
                     repaired = self._apply_ezafe(text, repaired, encoder_hidden=h)
                 yield text, repaired

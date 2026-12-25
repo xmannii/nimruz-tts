@@ -1465,3 +1465,57 @@ The first 4,000 draws used 2,373 references, zero histories and zero dropped ref
   2. **Reference-less training collapse:** Because `cv22_sidon`/`yodas2_sidon`/`nava_yt` lack speaker IDs, **`41.6%` of Phase 1 batches (`39,968 / 96,000`) had NO voice reference** (`single_no_ref`).
   3. **Unfreezing `LocDiT` + `residual_lm` (`--full-model`) on non-studio data:** Every LoRA-only acoustic run (`R4`, `Arm A 2k`, `Arm C 2k`, `Mana History 1.8k`) stayed whisper/gasp-free; every `--full-model` run degraded Caramel-2's pretrained 48 kHz studio acoustic prior and worsened WER (`17.0% → 20.4–22.2%` shorts; `8.8% → 10.7–15.7%` long).
 - **Decision (Mani):** **Halt all GPU training spend (`$0/hr`).** Pivot to building a **100% pure studio, multi-speaker, conversational & expressive Persian dataset** (zero Sidon/AI denoisers, full `speaker_id` + multi-session coverage, strict `license_tier` separation). Authored the full technical & recording blueprint in [docs/DATA_COLLECTION_SPEC.md](docs/DATA_COLLECTION_SPEC.md).
+
+<a id="p4-phase1-audition"></a>
+## 2026-12-25 · 12:45 Tehran · Antigravity (NEON) · Pashmak-4 Phase 1 (`6,000/6,000`, Pure Studio `$0` Kaggle), Podcast Voices & Hand-Fixed G2P Proof
+
+- **Data & Training Verification (`$0` Kaggle `2× T4`, `6.616 h`):**
+  - `xmanii/nimruz-caramel2-latents` (`rev 0cde9568`): `21` `podcast_studio` shards (`10,266` admitted clips / `24.37 h` / `34` speakers: `13.96 h` M + `10.42 h` F, max speaker `15.0%`, `5,072` verified adjacent pairs loaded in training + `24,394` Mana pairs) + `phonemes_pashmak4_g2pv41.jsonl` (`26.95 MB`).
+  - `xmanii/pashmak-4-ckpts/phase1_studio_v1/` (`rev d4c5fa10`, private): `13/13` saves (`100..6,000`, `1,187.08 MB` each, `--full-base-lm`, LoRA-only `residual_lm` + `LocDiT` `r=64`, `0%` Sidon/YT, `continuation_prob=0.0`, **`84,432/96,000` = `88.0%` speaker-referenced**, `0` budget drops).
+  - Validation curve: `0.859355 @ 100 → 0.846460 @ 500 → 0.843360 @ 1k → 0.841287 @ 2k → 0.840142 @ 3k → 0.839383 @ 3.5k → 0.839066 @ 5,000 (best) → 0.839127 @ 5.5k → 0.839187 @ 6,000`.
+  - Local SHA-256 verified downloads (`outputs/ckpts_p4/phase1_studio_v1/`): `ckpt_step_005000.safetensors` (`348c0cb86afe71c4...`), `ckpt_step_006000.safetensors` (`98f5f57330669886...`); temp `outputs/tmp_eval_p4_p1/` cleaned (`87 GB` free).
+
+### A. Matched `<= 56`-Patch Bank Audition (`G2P-v4.1`, `--match-anchor-seed --fast`, `outputs/eval_p4_phase1/`)
+
+| Cell / Voice / Mode | `R4 10,444` (56p) | **`p4_5000` (best val)** | **`p4_6000` (final)** |
+|---|---|---|---|
+| Shorts (`8`, `HNR / WER`) | `0.700 / 17.0%` | **`0.752` / `18.1%`** | `0.715 / 18.4%` (`r_ali` `0.0%` money & laptop) |
+| `p1` `r_aram` `stateless` | `0.801 (0.766) \| 8.8% \| 14.5Hz` | `0.791 (0.716) \| 13.2% \| 12.2Hz` | **`0.799 (0.763) \| 10.1% \| 13.6Hz`** |
+| `p1` `r_ali` `stateless` | `0.582 (0.462) \| 8.8% \| 26.1Hz` | `0.550 (0.481) \|` **`6.3%`** `\| 14.5Hz` | `0.542 (0.447) \| 7.5% \|` **`10.8Hz`** |
+| `p1` `r_saba` `stateless` | `0.778 (0.759) \| 11.3% \| 16.6Hz` | **`0.789 (0.752) \| 7.5% \| 14.2Hz`** | `0.773 (0.734) \| 8.2% \| 17.0Hz` |
+| `p2` `r_aram` `stateless` | `0.807 (0.782) \| 8.3% \| 16.4Hz` | `0.770 (0.670) \| 14.7% \| 16.7Hz` | **`0.810 (0.775) \| 13.5% \| 11.9Hz`** |
+| `p2` `r_aram` `bounded_cont` | `0.743 (0.630) \| 14.1% \| -7.53dB` | `0.746 (0.670) \| 25.6% \| -2.11dB` | **`0.794 (0.692) \| 21.8% \| +1.07dB`** |
+| `p2` `r_ali` `stateless` | `0.585 (0.535) \| 7.7% \| 20.1Hz` | `0.578 (0.507) \| 9.0% \| 15.4Hz` | **`0.597 (0.565) \| 13.5% \| 10.9Hz`** |
+| `p2` `r_saba` `stateless` | `0.779 (0.747) \| 5.1% \| 25.8Hz` | `0.770 (0.715) \| 10.3% \| 15.2Hz` | **`0.781 (0.723) \| 7.7% \| 14.1Hz`** |
+
+### B. 2 Studio Podcast Voices Baked (`prefix_len=48`) & Hand-Fixed G2P Proof (`outputs/eval_p4_phase1/hand_fixed_6000/`)
+- **Podcast Voices:** `pod_f_beyourself` (`pod:be_yourself_girl`, `0.838/0.827 @ 5k`, `0.786/0.806 @ 6k`) & `pod_m_host49` (`pod:spk_m49`, `0.736/0.767 @ 5k`, `0.711/0.774 @ 6k`). Direct ear-audit confirmed dry studio quality, warm baritone male delivery, and zero whispers/gasps.
+- **Hand-Fixed Native Phoneme Test on `Step 6,000`:** Fixing `G2P-v4.1`'s syntax Ezafe hallucinations (`be goftAre piSrafte`, `lahniye xoSk`, `modele hAlohavAye`, `zabAne goftogo`, `xAneSe nAgahAn`, `guyandeye xaste`, `rAsteSe diruz`, `kAfeye qahvam`) and illegal phoneme outputs (`gusheyi` `sh`, `CAleSAye`, `berasad`, `si navad`) immediately lifted `hand_r_aram__04_en_suffix` (`0.572→0.837`), `hand_r_ali_p1` (`0.542→0.589`), `hand_r_saba_p2` (`0.781→0.794`), and `hand_pod_f_beyourself__02_cafe_natural` (`0.843`), ear-verified native Iranian studio Persian across all 5 audited clips.
+- **Decision:** Keep `R4 10,444` untouched in prod; **HOLD Phase 2** until **`G2P-v5`** (syntax-aware Persian frontend) replaces the 2L ByT5 `G2P-v4.1`, then re-phonemize pure-studio latents and run Phase 2 continuation.
+
+<a id="g2p-v5-parsbert"></a>
+## 2026-12-25 · 15:05 Tehran · Antigravity (NEON) · `Nimruz G2P-v5` (`ParsBERT-ZWNJ`), Private Hub Push, Multi-Model API Switcher & Fresh `Step 6,000` Ear-Audit
+
+### A. Data Distillation (`$1.55` Tars DeepSeek, `$0` GPU) & Local M4 MPS Training
+- **Teacher Pipeline (`scripts/g2p_v5_teacher.py`, `scripts/build_g2p_v5_data.py`):** Used Tars API (`deepseek-v4.1-flash-1214`, `$0.075/1M in`, `$0.30/1M out`) with compact inline `+` Ezafe marking on `24,083` unique pure-studio sentences (`9,083` `podcast_studio` + `8,000` `mana` + `7,000` `neyshekar`, `0` overlap with `eval/g2p_v4_blind_test.jsonl`) → **`21,173` strictly 100%-word-aligned Ezafe sentences** (`outputs/g2p_v5/ezafe_25k.jsonl`, `$1.49`) + top `15,000`-word stem audit (`$0.066`, filtered down to **`440` surgical verified fixes** in `weights/nimruz-g2p-v5/stem_lexicon_v5.json` after verifying that blind isolated-word replacement caused stem regressions).
+- **Model (`nimruz_tts/parsbert_ezafe.py`, `train/train_parsbert_ezafe.py`):** Fine-tuned `HooshvareLab/bert-fa-zwnj-base` (Apache-2.0, 12L ZWNJ-native Persian BERT) on Apple M4 MPS (`20,563` train incl. `448` authored contrast rows from `data/g2p_v4_authored/ezafe.psv`, `1,058` val, `0` blind overlap). Best validation at **Epoch 1 (`val_loss=0.0761`, word `F1=90.47%`, `P=89.45%`, `R=91.51%`, `thr=0.300`)**; stopped after Epoch 3 (`0.0886`, `90.29%`) with Mani's approval. Added `BUILTIN_YE_WORDS` and tanvin-adverb (`\u064b`) guards.
+- **Private HF Push:** Uploaded `weights/nimruz-g2p-v5/` + `data/ezafe_25k.jsonl` to private **`xmanii/nimruz-g2p-v5`** (`rev 2f8f6dfbc1304a364cbd259a0b5dc8b2558c5048`, `10` files). Deleted discarded `weights/persian-g2p-0.6b` (`1.1 GB`).
+
+### B. Frozen 180-Row Unseen Blind Benchmark (`outputs/eval_g2p_v4/v5_final.json`)
+
+| Frontend | Ezafe Acc (`60`) | Ezafe `F1` (`P / R`) | Pair Exact (`30`) | Ezafe PER | Spoken (`6`) | Mixed Glued (`40`) | Struct Norm (`60`) | Homographs (`14`) | Warm Latency (`p50 / p95`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `G2P-v3` (ByT5) | `55.0%` | — | — | `3.30%` | — | — | — | — | `~21 ms` CPU |
+| `mehdi-hf/persian-g2p-0.6b` | `76.7%` | — | — | `2.52%` | — | — | — | — | `321.7 ms` MPS |
+| `G2P-v4.1` (`237k` attn) | `81.7%` | `80.0%` (`88.0 / 73.3`) | `21/30` | `1.68%` | — | `40/40` (`26` exact) | `60/60` | — | `25.3 ms` CPU |
+| **`Nimruz G2P-v5` (`ParsBERT-ZWNJ`)** | **`96.7%` (`58/60`)** | **`96.8%` (`93.8 / 100.0`)** | **`28/30` (`93.3%`)** | **`0.45%`** | **`6/6` (`100%`)** | **`40/40` (`26` exact)** | **`60/60` (`100%`)** | **`11/14` (`78.6%`)** | **`40.8 / 54.9 ms` CPU** |
+
+### C. Live Multi-Model API + Playground HTML & 6 Fresh Unseen `Step 6,000 + G2P-v5` Samples (`outputs/eval_p4_g2pv5_fresh/`)
+- **Serving & UI (`37/37 pytest` passing):** Staged standalone `outputs/serve_pashmak4_6000/` (`2.20 GB`, 5 studio voices: `pod_m_host49`, `pod_f_beyourself`, `r_aram`, `r_ali`, `r_saba`). Wired auto-loading `G2P-v5` (`PASHMAK_G2P_V5=off` rollback) and live multi-model switching (`--extra-model id=path`, `GET /v1/models`, `GET /v1/voices?model=<id>`, `playground.html` `<select id="modelSelect">`, single-active-backend lock sharing 1 `G2P-v5` frontend for 16 GB RAM safety).
+- **Fresh Unseen Ear-Audit (`steps=14, best_of=2, seed=42`, 100% automatic `G2P-v5`):**
+  - `01_podcast_story__pod_m_host49.wav` (`11.52s`, `HNR 0.685`): Natural dry male podcaster, clean spoken contractions & Ezafes.
+  - `02_podcast_cafe__pod_f_beyourself.wav` (`11.84s`, `HNR 0.798`): Crisp warm female host, nailed time normalization (`۱۷:۴۵`) & chained Ezafe (`کافه‌ی دنجِ نزدیکِ پارک`).
+  - `03_news_formal__r_aram.wav` (`13.28s`, `HNR 0.817`): Broadcast-clean formal news, nailed chained Ezafes + decimal/percent normalization (`۲.۴ درصد`, `۳۵ درصد`).
+  - `04_tech_codeswitch__r_ali.wav` (`9.28s`, `HNR 0.604`): Clean FA–EN tech mix (`لیتنسِی`, `بک‌اند`, `دمومون روی جی‌پی‌یو`); minor OOV slip `اروری → arvari`.
+  - `05_homographs_ezafe__r_saba.wav` (`11.04s`, `HNR 0.791`): Nailed predicate vs attributive Ezafe (`میزِ چوبی قدیمی بود` vs `میزِ چوبیِ آشپزخانه`); minor acoustic slip on `نانِ`.
+  - `06_happy_expressive__pod_f_beyourself.wav` (`7.20s`, `HNR 0.810`): Lively, expressive `happy` Persian with natural phrasing.
