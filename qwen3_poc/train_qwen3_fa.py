@@ -30,7 +30,7 @@ from typing import Dict, List, Optional, Tuple
 
 import torch
 import torch.nn.functional as F
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, WeightedRandomSampler
 
 
 def find_free_language_id(talker_config) -> Tuple[int, List[int]]:
@@ -249,9 +249,12 @@ def compute_talker_step(
     total_loss = talker_loss
 
     if train_sub_talker:
-        # Aligned hidden state at t predicts codebooks 1..15 at t (exact #371 fix)
-        talker_hidden = hidden_states[codec_mask.bool()]
-        talker_codes = codec_ids[codec_mask.bool()]
+        # Exact single-shift alignment (#371 fix):
+        # hidden_states[:, :-1] at positions where codec_mask[:, 1:] is True predicted
+        # codec_ids[:, 1:, 0], so those exact hidden states feed code_predictor for codebooks 1..15!
+        sub_mask = codec_mask[:, 1:].bool()
+        talker_hidden = hidden_states[:, :-1][sub_mask]
+        talker_codes = codec_ids[:, 1:][sub_mask]
         if talker_hidden.shape[0] > 0:
             sub_logits, _ = model.talker.forward_sub_talker_finetune(talker_codes, talker_hidden)
             # sub_logits: (N, 15, V_sub) predicting talker_codes[:, 1:]
@@ -304,14 +307,18 @@ def save_qwen3_checkpoint(
     from safetensors.torch import save_file
 
     save_dir.mkdir(parents=True, exist_ok=True)
-    base_cache = Path(
-        snapshot_download(
-            base_model_dir,
-            allow_patterns=["*.json", "*.txt", "vocab*", "merges*", "speech_tokenizer/*"],
+    local_base = Path(base_model_dir)
+    if local_base.exists() and local_base.is_dir():
+        base_cache = local_base
+    else:
+        base_cache = Path(
+            snapshot_download(
+                base_model_dir,
+                allow_patterns=["*.json", "*.txt", "vocab*", "merges*", "speech_tokenizer/*"],
+            )
         )
-    )
     for p in base_cache.rglob("*"):
-        if p.is_file():
+        if p.is_file() and p.name != "model.safetensors" and not p.name.endswith(".pt"):
             rel = p.relative_to(base_cache)
             dst = save_dir / rel
             if not dst.exists():
@@ -342,9 +349,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Multi-speaker raw-Persian SFT for Qwen3-TTS-12Hz-1.7B-Base")
     parser.add_argument("--qwen3-repo-dir", type=Path, required=True, help="Path to cloned QwenLM/Qwen3-TTS repo (for finetuning/dataset.py)")
     parser.add_argument("--base-model", type=str, default="Qwen/Qwen3-TTS-12Hz-1.7B-Base")
+    parser.add_argument("--assets-model", type=str, default="", help="Optional base model path/ID for tokenizer/config assets (defaults to --base-model)")
     parser.add_argument("--train-jsonl", type=Path, required=True)
     parser.add_argument("--val-jsonl", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--source-weights", type=str, default="", help="Optional source sampling mix e.g. 'podcast_studio=0.45,neyshekar=0.30,mana=0.25'")
     parser.add_argument("--max-steps", type=int, default=3000)
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--grad-accum", type=int, default=8, help="Effective batch size = batch_size * grad_accum (16 default)")
@@ -357,11 +366,13 @@ def main() -> None:
     parser.add_argument("--save-every", type=int, default=500)
     parser.add_argument("--log-every", type=int, default=10)
     parser.add_argument("--freeze-code-predictor", action="store_true", default=True)
-    parser.add_argument("--unfreeze-code-predictor", action="store_true", help="Override to jointly train sub-talker (not recommended)")
+    parser.add_argument("--unfreeze-code-predictor", action="store_true", help="Gently unfreeze sub-talker (Stage-2 studio polish)")
+    parser.add_argument("--sub-talker-weight", type=float, default=0.25, help="Loss weight on codebooks 1..15 when --unfreeze-code-predictor is set")
     parser.add_argument("--no-language-id", action="store_true", help="Disable warm-started persian language_id prefix injection")
     parser.add_argument("--use-8bit-adam", action="store_true", default=True)
     parser.add_argument("--preflight-only", action="store_true", help="Run 2-step shape/shift/VRAM check and exit")
     parser.add_argument("--push-to-hub", type=str, default="", help="Optional private HF model repo (e.g. xmanii/qwen3-tts-fa-poc)")
+    parser.add_argument("--hub-subdir", type=str, default="best", help="Subdirectory in --push-to-hub for best checkpoint")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -431,10 +442,34 @@ def main() -> None:
     train_ds = TTSDataset(train_data, qwen3tts.processor, config)
     val_ds = TTSDataset(val_data, qwen3tts.processor, config)
 
+    sampler = None
+    if args.source_weights.strip():
+        target_mix: Dict[str, float] = {}
+        for part in args.source_weights.split(","):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                target_mix[k.strip()] = float(v.strip())
+        src_counts: Dict[str, int] = {}
+        for row in train_data:
+            s = str(row.get("source") or "default")
+            src_counts[s] = src_counts.get(s, 0) + 1
+        sample_weights = []
+        for row in train_data:
+            s = str(row.get("source") or "default")
+            w = target_mix.get(s, 0.1) / float(max(1, src_counts.get(s, 1)))
+            sample_weights.append(w)
+        sampler = WeightedRandomSampler(
+            weights=torch.as_tensor(sample_weights, dtype=torch.double),
+            num_samples=len(train_data),
+            replacement=True,
+        )
+        print(f"[qwen3_poc] Balanced source sampler active: target_mix={target_mix} counts={src_counts}", flush=True)
+
     train_loader = DataLoader(
         train_ds,
         batch_size=args.batch_size,
-        shuffle=True,
+        shuffle=(sampler is None),
+        sampler=sampler,
         num_workers=2,
         pin_memory=True,
         collate_fn=make_multispeaker_collate(train_ds),
@@ -479,7 +514,10 @@ def main() -> None:
     )
     print(f"[preflight] Prefix codec tokens (row 0, first 12): {first_batch['input_ids'][0, :12, 1].tolist()}", flush=True)
 
-    loss0, t_loss0, s_loss0 = compute_talker_step(model, first_batch, device, train_sub_talker=train_sub)
+    assets_src = args.assets_model or args.base_model
+    loss0, t_loss0, s_loss0 = compute_talker_step(
+        model, first_batch, device, train_sub_talker=train_sub, sub_talker_weight=args.sub_talker_weight
+    )
     loss0.backward()
     grad_norm0 = float(torch.nn.utils.clip_grad_norm_(trainable_params, args.max_grad_norm).item())
     optimizer.zero_grad(set_to_none=True)
@@ -497,7 +535,7 @@ def main() -> None:
         tmp_ckpt = args.out_dir / "_preflight_ckpt_test"
         save_qwen3_checkpoint(
             qwen3tts,
-            args.base_model,
+            assets_src,
             tmp_ckpt,
             {"preflight": True, "persian_language_id": persian_id},
         )
@@ -531,7 +569,9 @@ def main() -> None:
             if persian_id is not None:
                 batch = inject_language_id_into_batch(batch, config, persian_id)
 
-            loss, t_loss, _ = compute_talker_step(model, batch, device, train_sub_talker=train_sub)
+            loss, t_loss, s_loss = compute_talker_step(
+                model, batch, device, train_sub_talker=train_sub, sub_talker_weight=args.sub_talker_weight
+            )
             (loss / float(args.grad_accum)).backward()
             running_tloss += t_loss
             accum += 1
@@ -590,9 +630,9 @@ def main() -> None:
                         "freeze_code_predictor": not train_sub,
                     }
                     if is_best:
-                        save_qwen3_checkpoint(qwen3tts, args.base_model, args.out_dir / "best", meta)
+                        save_qwen3_checkpoint(qwen3tts, assets_src, args.out_dir / "best", meta)
                     if step % args.save_every == 0 or step == args.max_steps:
-                        save_qwen3_checkpoint(qwen3tts, args.base_model, args.out_dir / f"step_{step:06d}", meta)
+                        save_qwen3_checkpoint(qwen3tts, assets_src, args.out_dir / f"step_{step:06d}", meta)
 
     if args.push_to_hub:
         from huggingface_hub import HfApi
@@ -606,10 +646,10 @@ def main() -> None:
                 folder_path=str(best_dir),
                 repo_id=args.push_to_hub,
                 repo_type="model",
-                path_in_repo="best",
-                commit_message=f"Upload Qwen3-TTS Persian POC best checkpoint (val_loss={best_val:.4f})",
+                path_in_repo=args.hub_subdir,
+                commit_message=f"Upload Qwen3-TTS Persian checkpoint ({args.hub_subdir}, val_loss={best_val:.4f})",
             )
-            print(f"[hub] Uploaded best checkpoint to private {args.push_to_hub}", flush=True)
+            print(f"[hub] Uploaded {args.hub_subdir} to private {args.push_to_hub}", flush=True)
 
 
 if __name__ == "__main__":

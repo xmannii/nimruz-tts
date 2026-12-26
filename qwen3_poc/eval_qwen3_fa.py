@@ -21,6 +21,7 @@ import torch
 from scipy import signal
 
 from data.extract_latents import acoustic_metrics
+from nimruz_tts.g2p_negara import normalize_mixed_text
 from qwen3_poc.prosody_filter import measure_prosody_stability
 
 RAW_PERSIAN_BENCH = [
@@ -75,7 +76,8 @@ def main() -> None:
     parser.add_argument("--refs-json", type=Path, required=True, help="eval_refs.json written by prepare_data.py")
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--language", type=str, default="Persian", help="Target language name (falls back to Auto on stock base)")
-    parser.add_argument("--x-vector-only", action="store_true", help="Test pure x-vector cloning instead of ICL ref_text mode")
+    parser.add_argument("--icl-mode", action="store_true", help="Use ICL ref_text mode instead of training-matched x_vector_only + non_streaming_mode")
+    parser.add_argument("--no-expand-numbers", action="store_true", help="Skip number/time/date expansion before raw Persian synthesis")
     parser.add_argument("--max-refs", type=int, default=2, help="Number of reference voices to audition (default 2: held-out + in-domain)")
     parser.add_argument("--push-to-hub", type=str, default="", help="Optional private HF repo to upload eval WAVs")
     parser.add_argument("--hub-subdir", type=str, default="eval_poc", help="Subdirectory inside HF repo")
@@ -96,23 +98,26 @@ def main() -> None:
         attn_implementation="sdpa",
     )
     lang = _pick_language(tts, args.language)
-    print(f"[eval] Active language={lang!r} | x_vector_only={args.x_vector_only} | refs={[r['name'] for r in refs]}", flush=True)
+    x_vec_only = not bool(args.icl_mode)
+    print(f"[eval] Active language={lang!r} | x_vector_only={x_vec_only} | non_streaming_mode={x_vec_only} | refs={[r['name'] for r in refs]}", flush=True)
 
     summary = []
     for ref in refs:
         prompt = tts.create_voice_clone_prompt(
             ref_audio=ref["ref_audio"],
             ref_text=ref["ref_text"],
-            x_vector_only_mode=bool(args.x_vector_only),
+            x_vector_only_mode=x_vec_only,
         )
         ref_dir = args.out_dir / ref["name"]
         ref_dir.mkdir(parents=True, exist_ok=True)
         for cid, raw_text in RAW_PERSIAN_BENCH:
+            synth_text = raw_text if args.no_expand_numbers else normalize_mixed_text(raw_text)
             t0 = time.perf_counter()
             wavs, sr = tts.generate_voice_clone(
-                text=raw_text,
+                text=synth_text,
                 language=lang,
                 voice_clone_prompt=prompt,
+                non_streaming_mode=x_vec_only,
                 max_new_tokens=300,
             )
             gen_s = time.perf_counter() - t0
