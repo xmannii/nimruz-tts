@@ -83,7 +83,7 @@ def test_persian_language_id_warm_start_and_prefix_injection():
         emb.weight[2050].fill_(1.0)
         emb.weight[2055].fill_(2.0)
         emb.weight[2058].fill_(3.0)
-    mock_cfg = SimpleNamespace(talker_config=tcfg)
+    mock_cfg = SimpleNamespace(talker_config=tcfg, tts_pad_token_id=151671)
     mock_model = SimpleNamespace(
         config=mock_cfg,
         talker=SimpleNamespace(model=SimpleNamespace(codec_embedding=emb)),
@@ -105,14 +105,17 @@ def test_persian_language_id_warm_start_and_prefix_injection():
         "codec_ids": torch.zeros((B, T, 16), dtype=torch.long),
         "codec_0_labels": torch.full((B, T), -100, dtype=torch.long),
         "attention_mask": torch.ones((B, T), dtype=torch.long),
-        "text_embedding_mask": torch.zeros((B, T, 1), dtype=torch.long),
+        "text_embedding_mask": torch.ones((B, T, 1), dtype=torch.long),
         "codec_embedding_mask": torch.ones((B, T, 1), dtype=torch.long),
         "codec_mask": torch.zeros((B, T), dtype=torch.bool),
     }
+    batch["codec_embedding_mask"][:, :3, 0] = 0
     batch["codec_embedding_mask"][:, 6, 0] = 0  # speaker slot
-    out = inject_language_id_into_batch(batch, tcfg, reg_id)
+    out = inject_language_id_into_batch(batch, mock_cfg, reg_id)
     assert out["input_ids"].shape == (B, T + 1, 2)
     assert out["input_ids"][0, 3:7, 1].tolist() == [2154, 2156, 2059, 2157]
+    assert out["input_ids"][0, 5, 0].item() == 151671  # tts_pad_token_id in text channel
+    assert out["text_embedding_mask"][0, 5, 0].item() == 1
     assert out["codec_embedding_mask"][0, 7, 0].item() == 0  # speaker slot shifted cleanly by +1
     assert out["codec_0_labels"][0, 5].item() == -100
 

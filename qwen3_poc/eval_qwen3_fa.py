@@ -113,6 +113,7 @@ def main() -> None:
                 text=raw_text,
                 language=lang,
                 voice_clone_prompt=prompt,
+                max_new_tokens=300,
             )
             gen_s = time.perf_counter() - t0
             wav = np.asarray(wavs[0], dtype=np.float32).reshape(-1)

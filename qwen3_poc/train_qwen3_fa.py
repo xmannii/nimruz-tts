@@ -90,13 +90,11 @@ def warm_start_persian_language_id(model, config) -> int:
     return persian_id
 
 
-def inject_language_id_into_batch(batch: dict, tcfg, persian_id: int) -> dict:
+def inject_language_id_into_batch(batch: dict, config, persian_id: int) -> dict:
     """Upgrade upstream `TTSDataset` nothink prefix `[nothink, think_bos, think_eos]` to
-    language-conditioned `[think, think_bos, persian_id, think_eos]` when present.
-
-    If the upstream collator already uses a different layout, returns the batch unchanged
-    (and logs once during preflight) so training never silently corrupts indices.
+    language-conditioned `[think, think_bos, persian_id, think_eos]` matching `modeling_qwen3_tts.py`.
     """
+    tcfg = getattr(config, "talker_config", config)
     nothink_id = getattr(tcfg, "codec_nothink_id", None)
     think_id = getattr(tcfg, "codec_think_id", None)
     think_bos = getattr(tcfg, "codec_think_bos_id", None)
@@ -137,7 +135,7 @@ def inject_language_id_into_batch(batch: dict, tcfg, persian_id: int) -> dict:
         return t
 
     new_batch = dict(batch)
-    tts_pad_id = int(getattr(tcfg, "tts_pad_token_id", 0))
+    tts_pad_id = int(getattr(config, "tts_pad_token_id", getattr(tcfg, "tts_pad_token_id", 0)))
     ins_pair = torch.tensor([tts_pad_id, persian_id], dtype=input_ids.dtype, device=input_ids.device).view(1, 1, 2).expand(B, 1, 2)
     new_input_ids = torch.cat([input_ids[:, : pos + 2, :], ins_pair, input_ids[:, pos + 2 :, :]], dim=1)
     new_input_ids[:, pos, 1] = think_id
@@ -150,12 +148,25 @@ def inject_language_id_into_batch(batch: dict, tcfg, persian_id: int) -> dict:
     if "attention_mask" in batch:
         new_batch["attention_mask"] = _insert_col(batch["attention_mask"], 1)
     if "text_embedding_mask" in batch:
-        new_batch["text_embedding_mask"] = _insert_col(batch["text_embedding_mask"], 0)
+        # Matches modeling_qwen3_tts.py: tts_pad_embed is ADDED to every codec prefill slot (3..7)!
+        new_batch["text_embedding_mask"] = _insert_col(batch["text_embedding_mask"], 1)
     if "codec_embedding_mask" in batch:
         new_batch["codec_embedding_mask"] = _insert_col(batch["codec_embedding_mask"], 1)
     if "codec_mask" in batch:
         new_batch["codec_mask"] = _insert_col(batch["codec_mask"], 0)
     return new_batch
+
+
+def make_multispeaker_collate(base_dataset):
+    """Wrap upstream TTSDataset.collate_fn so variable-length per-clip `ref_mel` tensors never crash."""
+    def _collate(items):
+        ref_mels_list = [it["ref_mel"] for it in items]
+        # Temporarily swap in a dummy fixed-size ref_mel so upstream collate_fn's torch.cat succeeds
+        patched = [dict(it, ref_mel=ref_mels_list[0]) for it in items]
+        batch = base_dataset.collate_fn(patched)
+        batch["ref_mels_list"] = ref_mels_list
+        return batch
+    return _collate
 
 
 def compute_talker_step(
@@ -178,12 +189,16 @@ def compute_talker_step(
 
     dtype = next(model.talker.parameters()).dtype
     with torch.no_grad():
-        speaker_embedding = model.speaker_encoder(ref_mels.to(dtype))
+        if "ref_mels_list" in batch:
+            spk_vecs = [model.speaker_encoder(m.to(device=device, dtype=dtype)) for m in batch["ref_mels_list"]]
+            speaker_embedding = torch.cat(spk_vecs, dim=0)
+        else:
+            speaker_embedding = model.speaker_encoder(ref_mels.to(device=device, dtype=dtype))
 
     input_text_ids = input_ids[:, :, 0]
     input_codec_ids = input_ids[:, :, 1]
 
-    # Text stream: embed + text_projection
+    # Text stream: embed + text_projection (fixes upstream sft_12hz.py missing text_projection bug!)
     text_emb = model.talker.model.text_embedding(input_text_ids)
     text_emb = model.talker.text_projection(text_emb).to(dtype)
     text_emb = text_emb * text_embedding_mask.to(dtype)
@@ -192,17 +207,15 @@ def compute_talker_step(
     codec_emb = model.talker.model.codec_embedding(input_codec_ids).to(dtype)
     codec_emb = codec_emb * codec_embedding_mask.to(dtype)
 
-    # Inject per-item speaker embedding at the exact speaker slot (same convention as upstream sft_12hz.py)
-    # Find the speaker slot: first position after think_eos where both text & codec masks are 0 (or index 6/7)
-    # Upstream TTSDataset puts speaker_embedding at the single zero-masked slot before codec_bos.
-    both_zero = (text_embedding_mask.squeeze(-1) == 0) & (codec_embedding_mask.squeeze(-1) == 0) & (attention_mask == 1)
-    if both_zero.any():
-        # Place speaker_embedding into the speaker slot for every batch item
-        spk_slot_idx = both_zero.int().argmax(dim=1)  # (B,)
+    # Inject per-item speaker embedding at the exact speaker slot (index 6 without lang_id, index 7 with lang_id).
+    # In upstream dataset.py, positions 0..2 have codec_embedding_mask=False, then positions 3..end are True
+    # EXCEPT the single speaker slot!
+    spk_mask = (codec_embedding_mask[:, 3:, 0] == 0) & (attention_mask[:, 3:] == 1)
+    if spk_mask.any():
+        spk_slot_idx = spk_mask.int().argmax(dim=1) + 3  # (B,)
         b_idx = torch.arange(input_ids.shape[0], device=device)
         codec_emb[b_idx, spk_slot_idx, :] = speaker_embedding.to(dtype)
     else:
-        # Fallback: upstream default index 6
         codec_emb[:, 6, :] = speaker_embedding.to(dtype)
 
     # Add sub-codebook (1..15) embeddings at audio codec positions
@@ -257,7 +270,7 @@ def evaluate_validation(
     model,
     val_loader: DataLoader,
     device: torch.device,
-    tcfg,
+    config,
     persian_id: Optional[int],
     max_batches: int = 40,
 ) -> float:
@@ -267,7 +280,7 @@ def evaluate_validation(
         if i >= max_batches:
             break
         if persian_id is not None:
-            batch = inject_language_id_into_batch(batch, tcfg, persian_id)
+            batch = inject_language_id_into_batch(batch, config, persian_id)
         _, t_loss, _ = compute_talker_step(model, batch, device, train_sub_talker=False)
         if math.isfinite(t_loss):
             losses.append(t_loss)
@@ -281,12 +294,22 @@ def save_qwen3_checkpoint(
     save_dir: Path,
     meta: dict,
 ) -> None:
-    """Save a standalone loadable Qwen3-TTS checkpoint folder (preserving tokenizer + config with persian ID)."""
-    save_dir.mkdir(parents=True, exist_ok=True)
-    # Copy lightweight config/tokenizer assets from HF cache so `from_pretrained(save_dir)` works directly
-    from huggingface_hub import snapshot_download
+    """Save a standalone loadable Qwen3-TTS checkpoint folder (safetensors + updated config.json).
 
-    base_cache = Path(snapshot_download(base_model_dir, allow_patterns=["*.json", "*.txt", "vocab*", "merges*", "speech_tokenizer/*"]))
+    Uses contiguous detached CPU clones with `safetensors.torch.save_file` (matching upstream
+    `sft_12hz.py`) so tied/shared tensors never crash `save_pretrained`, while keeping
+    `speaker_encoder` weights intact and writing `"persian"` into `config.json`.
+    """
+    from huggingface_hub import snapshot_download
+    from safetensors.torch import save_file
+
+    save_dir.mkdir(parents=True, exist_ok=True)
+    base_cache = Path(
+        snapshot_download(
+            base_model_dir,
+            allow_patterns=["*.json", "*.txt", "vocab*", "merges*", "speech_tokenizer/*"],
+        )
+    )
     for p in base_cache.rglob("*"):
         if p.is_file():
             rel = p.relative_to(base_cache)
@@ -295,10 +318,24 @@ def save_qwen3_checkpoint(
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(p, dst)
 
-    # Save updated weights + updated config.json (with persian language_id registered)
-    qwen3tts.model.save_pretrained(str(save_dir), safe_serialization=True)
+    # Update config.json with registered `"persian"` language_id while preserving base voice-cloning config
+    cfg_path = save_dir / "config.json"
+    if cfg_path.exists():
+        cfg_dict = json.loads(cfg_path.read_text(encoding="utf-8"))
+        persian_id = meta.get("persian_language_id")
+        if persian_id is not None:
+            tcfg = cfg_dict.setdefault("talker_config", {})
+            lang_map = tcfg.setdefault("codec_language_id", {})
+            lang_map["persian"] = int(persian_id)
+        cfg_path.write_text(json.dumps(cfg_dict, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    # Clone every tensor cleanly to CPU so safetensors never rejects shared memory storage
+    raw_sd = qwen3tts.model.state_dict()
+    clean_sd = {k: v.detach().to("cpu").contiguous().clone() for k, v in raw_sd.items()}
+    save_file(clean_sd, str(save_dir / "model.safetensors"))
     (save_dir / "poc_train_meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"[ckpt] Saved standalone Qwen3-TTS checkpoint -> {save_dir}", flush=True)
+    size_gb = (save_dir / "model.safetensors").stat().st_size / 1e9
+    print(f"[ckpt] Saved standalone Qwen3-TTS checkpoint -> {save_dir} ({size_gb:.2f} GB)", flush=True)
 
 
 def main() -> None:
@@ -343,12 +380,12 @@ def main() -> None:
     from transformers import AutoConfig
 
     print(f"[qwen3_poc] Loading {args.base_model} (bf16, sdpa) on {device}...", flush=True)
-    config = AutoConfig.from_pretrained(args.base_model)
     qwen3tts = Qwen3TTSModel.from_pretrained(
         args.base_model,
         dtype=torch.bfloat16,
         attn_implementation="sdpa",
     )
+    config = qwen3tts.model.config
     model = qwen3tts.model.to(device)
     # Fix #378: force eager attention on code_predictor to prevent FA2 backward NaN/crash
     if hasattr(model.talker, "code_predictor") and hasattr(model.talker.code_predictor, "config"):
@@ -400,7 +437,7 @@ def main() -> None:
         shuffle=True,
         num_workers=2,
         pin_memory=True,
-        collate_fn=train_ds.collate_fn,
+        collate_fn=make_multispeaker_collate(train_ds),
         drop_last=True,
     )
     val_loader = DataLoader(
@@ -409,7 +446,7 @@ def main() -> None:
         shuffle=False,
         num_workers=2,
         pin_memory=True,
-        collate_fn=val_ds.collate_fn,
+        collate_fn=make_multispeaker_collate(val_ds),
     )
 
     # Optimizer (8-bit AdamW keeps 1.7B full Talker SFT under ~15 GB VRAM on RTX 4090)
@@ -432,7 +469,7 @@ def main() -> None:
     first_batch = next(iter(train_loader))
     orig_T = first_batch["input_ids"].shape[1]
     if persian_id is not None:
-        first_batch = inject_language_id_into_batch(first_batch, config.talker_config, persian_id)
+        first_batch = inject_language_id_into_batch(first_batch, config, persian_id)
     new_T = first_batch["input_ids"].shape[1]
     print(
         f"[preflight] Batch shapes: input_ids={tuple(first_batch['input_ids'].shape)} "
@@ -455,11 +492,26 @@ def main() -> None:
     if not math.isfinite(t_loss0) or t_loss0 > 14.0:
         raise RuntimeError(f"Preflight failed: initial talker_loss={t_loss0:.4f} indicates label/shift mismatch!")
     if args.preflight_only:
+        from safetensors import safe_open
+
+        tmp_ckpt = args.out_dir / "_preflight_ckpt_test"
+        save_qwen3_checkpoint(
+            qwen3tts,
+            args.base_model,
+            tmp_ckpt,
+            {"preflight": True, "persian_language_id": persian_id},
+        )
+        cfg_check = json.loads((tmp_ckpt / "config.json").read_text(encoding="utf-8"))
+        assert cfg_check.get("talker_config", {}).get("codec_language_id", {}).get("persian") == persian_id
+        with safe_open(str(tmp_ckpt / "model.safetensors"), framework="pt") as sf_f:
+            n_keys = len(sf_f.keys())
+        shutil.rmtree(tmp_ckpt, ignore_errors=True)
+        print(f"[preflight] Checkpoint save+verify PASSED! ({n_keys} safetensors keys, persian={persian_id})", flush=True)
         return
 
     # --- MAIN TRAINING LOOP ---
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    val0 = evaluate_validation(model, val_loader, device, config.talker_config, persian_id)
+    val0 = evaluate_validation(model, val_loader, device, config, persian_id)
     print(f"[validation] step=0 val_talker_loss={val0:.4f}", flush=True)
     best_val = val0
 
@@ -477,7 +529,7 @@ def main() -> None:
             if step >= args.max_steps:
                 break
             if persian_id is not None:
-                batch = inject_language_id_into_batch(batch, config.talker_config, persian_id)
+                batch = inject_language_id_into_batch(batch, config, persian_id)
 
             loss, t_loss, _ = compute_talker_step(model, batch, device, train_sub_talker=train_sub)
             (loss / float(args.grad_accum)).backward()
@@ -515,7 +567,7 @@ def main() -> None:
                 print(f"[health] PASS at step 20 (talker_loss={avg_tloss:.4f}). Continuing to {args.max_steps}.", flush=True)
 
             if step % args.eval_every == 0 or step == args.max_steps:
-                val_loss = evaluate_validation(model, val_loader, device, config.talker_config, persian_id)
+                val_loss = evaluate_validation(model, val_loader, device, config, persian_id)
                 is_best = val_loss < best_val
                 if is_best:
                     best_val = val_loss
